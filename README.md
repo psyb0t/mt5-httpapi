@@ -22,6 +22,7 @@ Rather watch the damn thing than read about it? The walkthrough goes from `git c
 - [API at a glance](#api-at-a-glance)
 - [Development](#development)
 - [Project layout](#project-layout)
+- [More MetaTrader shit](#more-metatrader-shit)
 - [Recommended brokers and prop firms](#recommended-brokers-and-prop-firms)
 - [Sponsor](#sponsor)
 - [License](#license)
@@ -215,6 +216,10 @@ tests/           unit, contract, integration, and race-test shit
 docs/            all the details that no longer clog up this README
 website/         the Docusaurus build that turns docs/ into the documentation site
 ```
+
+## More MetaTrader shit
+
+My indicators, expert advisors and MQL libraries, most of them free, live on [psyb0t.github.io/metatrader](https://psyb0t.github.io/metatrader/).
 
 ## Recommended brokers and prop firms
 

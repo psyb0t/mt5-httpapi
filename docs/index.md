@@ -63,3 +63,5 @@ The first run installs Windows, Python and MT5, which takes 10 to 15 minutes. [I
 | Copy trade signals from Telegram or a websocket feed | [Signal copier](signals.md) |
 | Connect Claude Code, Codex or OpenClaw over MCP | [MCP and agents](mcp-and-agents.md) |
 | Copy working curl and Go client examples | [Clients and examples](clients-and-examples.md) |
+
+My MetaTrader indicators, expert advisors and MQL libraries, most of them free, are on [psyb0t.github.io/metatrader](https://psyb0t.github.io/metatrader/).

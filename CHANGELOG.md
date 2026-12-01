@@ -6,6 +6,13 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.36.4]: 2026-12-01
+
+### Changed
+
+- **The README and the docs home page link to my other MetaTrader tools.** A new "More MetaTrader shit" section in the README and a line on the [docs home page](docs/index.md) point to [psyb0t.github.io/metatrader](https://psyb0t.github.io/metatrader/), which lists my indicators, expert advisors and MQL libraries.
+- **The plugin manifests move to 4.36.4.** The Codex manifest and the OpenClaw plugin carry the new version.
+
 ## [v4.36.3]: 2026-11-27
 
 ### Changed
