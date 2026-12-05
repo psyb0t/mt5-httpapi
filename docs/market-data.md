@@ -240,6 +240,8 @@ JSON body:
 | `indicators` | yes | Non-empty object, the wickworks indicator spec. Each entry maps an output key to either `true` (run with defaults) or a flat params object (e.g. `{"length": 20, "std": 2}`); add `"type": "<name>"` only when the output key differs from the indicator name (e.g. `{"rsi21": {"type": "rsi", "length": 21}}` to run a second RSI under a custom key). See the [wickworks indicator catalog](https://github.com/psyb0t/docker-wickworks#available-indicators) for the full list of types, params, and output shapes. |
 | `recentBars` | no | Ignored: the API never reads it. To get fewer bars back, lower `count` on the query string or slice client-side. |
 
+The structure outputs (`orderBlocks`, `fvg`, `bosChoch`, `swingLevels`) are last-bar snapshots by default: capped, sorted by distance and limited to recent bars. For a backtest or a dataset, pass `{"history": true}` to get every object in confirmation order and use each one only from its `confirmedAt` bar on. Wickworks decides every object from the bars up to that bar, so nothing it reports there depends on later bars.
+
 When the query yields no bars you get 200 with `"bars": []` and `"ta": null`, and wickworks is never called. Errors:
 
 | Status | When |

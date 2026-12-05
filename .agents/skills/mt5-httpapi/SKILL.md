@@ -224,6 +224,8 @@ Response shape (keys under `ta` mirror the keys in your `indicators` object):
 - **SMC primitives**: `orderBlocks`, `fvg` (alias `fvgs`), `bosChoch`, `swingLevels`, `srLevels`, `recentRange`, `liquidity`, `previousHighLow`, `sessions`, `retracements`
 - **Analysis summaries** (last-bar snapshots, shared cached pass, free if you ask for any): `price`, `levels`, `momentum`, `volume`, `position`, `slope`
 
+SMC objects carry `originAt`, `confirmedAt` and `observedAsOf`. The default view is a last-bar snapshot; for backtests pass `{"history": true}` on `orderBlocks`, `fvg`, `bosChoch` or `swingLevels` and use each object only from its `confirmedAt` bar on.
+
 Wickworks is **primitives-only**: no built-in divergence detection, no MA-cross events, no golden/death-cross tagging. Build those in the consumer over the raw series.
 
 Each indicator declares its minimum bar requirement (e.g. `sma(200)` needs 200 bars). If you under-feed it, the server returns HTTP 502 wrapping a wickworks 400 with a per-indicator deficit list, so you see exactly which indicators need more bars, not just a generic "insufficient bars" error.

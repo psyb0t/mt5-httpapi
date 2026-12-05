@@ -6,6 +6,14 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.37.0]: 2026-12-05
+
+### Changed
+
+- **The wickworks sidecar moves from v0.7.0 to v0.8.0, so `POST /symbols/<symbol>/rates/ta` returns different values for several indicators.** The image pin in `docker-compose.yml.j2` and `docker-compose.yml.example` is `psyb0t/wickworks:v0.8.0` by digest. In v0.8.0, swings, order blocks, BOS/CHoCH, liquidity and retracements are decided only from bars up to their `confirmedAt` bar; Bollinger (population deviation), Keltner, Supertrend and PSAR follow the standard definitions; `bbands` `std` and `squeeze` `bbStd` take effect; `chikou` no longer holds a future close; and several defaults changed (`cci` 20, `supertrend` 10, `ema` 50, `sma` 21). Requests that relied on defaults get different numbers. The wickworks CHANGELOG lists every change.
+- **The structure outputs take `history`.** `{"history": true}` on `orderBlocks`, `fvg`, `bosChoch` or `swingLevels` returns every object in confirmation order, for backtests and datasets. See [docs/market-data.md](docs/market-data.md#rates-with-technical-analysis).
+- **The plugin manifests move to 4.37.0.** The Codex manifest and the OpenClaw plugin carry the new version.
+
 ## [v4.36.4]: 2026-12-01
 
 ### Changed

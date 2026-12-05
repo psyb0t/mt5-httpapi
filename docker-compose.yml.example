@@ -53,7 +53,7 @@ services:
   # a restart, but the sidecar's netns does not (verified in the lifecycle
   # integration test). See scripts/wickworks-healthcheck.py.
   wickworks:
-    image: psyb0t/wickworks:v0.7.0@sha256:2973055356e8879a4a9a4025422d5835e18235eece898c780fa61ed563c43590
+    image: psyb0t/wickworks:v0.8.0@sha256:ab4150cb0e0f40271e1084ba0b71e2208c9286e60dd6e101515a3963c8ec5f2e
     restart: unless-stopped
     network_mode: "service:mt5"
     environment:
