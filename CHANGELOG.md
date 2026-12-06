@@ -6,6 +6,13 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.38.0]: 2026-12-06
+
+### Added
+
+- **VWAP standard-deviation bands in `POST /symbols/<symbol>/rates/ta`.** The wickworks sidecar moves from v0.8.0 to v0.9.0, pinned by digest. Its `vwap` indicator takes `bands`: `true` for bands at 1 and 2 standard deviations, or a list of up to 5 widths, for example `{"vwap": {"anchor": "W", "bands": [1, 2, 3]}}`. With bands the result holds the line, its standard deviation and an upper and lower band per width; without them it is the plain series as before. See [docs/market-data.md](docs/market-data.md#rates-with-technical-analysis).
+- **The plugin manifests move to 4.38.0.** The Codex manifest and the OpenClaw plugin carry the new version.
+
 ## [v4.37.1]: 2026-12-06
 
 ### Changed

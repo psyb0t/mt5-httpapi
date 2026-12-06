@@ -60,8 +60,8 @@ TWO_VMS_WITH_WICKWORKS = [
 ]
 
 WICKWORKS_IMAGE = (
-    "psyb0t/wickworks:v0.8.0@sha256:"
-    "ab4150cb0e0f40271e1084ba0b71e2208c9286e60dd6e101515a3963c8ec5f2e"
+    "psyb0t/wickworks:v0.9.0@sha256:"
+    "ec701817095b346e1f26ef5099588db8e6c4a3d4ba8562d8c078fd22434c8987"
 )
 
 
