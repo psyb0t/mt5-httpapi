@@ -6,6 +6,13 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.37.1]: 2026-12-06
+
+### Changed
+
+- **The optional Tailscale sidecar example moves from `tailscale/tailscale:v1.96.5` to `v1.104.7`, pinned by digest.** Tailscale's Android 1.106 client could not exchange traffic with 1.96 peers when the control server was Headscale 0.29.7 or older; Headscale 0.29.8 fixes that, and the newer sidecar keeps an enabled block current. Copy the new `image:` line into your `docker-compose.yml` if you enabled the sidecar.
+- **The plugin manifests move to 4.37.1.** The Codex manifest and the OpenClaw plugin carry the new version.
+
 ## [v4.37.0]: 2026-12-05
 
 ### Changed
