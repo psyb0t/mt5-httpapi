@@ -168,6 +168,166 @@ def test_prune_honors_marker_interval(tmp_jobs_dir, monkeypatch):
     assert (tmp_jobs_dir / "olddone.json").exists()
 
 
+def _old_jobs(tmp_jobs_dir, count, prefix="e"):
+    old = time.time() - 10 * 24 * 3600
+    ids = []
+    for n in range(count):
+        jid = f"{prefix}{n:031x}"
+        _write(tmp_jobs_dir, jid, "completed")
+        os.utime(tmp_jobs_dir / f"{jid}.json", (old, old))
+        ids.append(jid)
+    return ids
+
+
+def test_a_vm_boot_prunes_the_shared_dir_once_and_peers_return_at_once(
+    tmp_jobs_dir, monkeypatch, caplog
+):
+    """When a VM boots, all its APIs reach the startup prune together. Only
+    the one that claims the run may scan the folder; before the claim, every
+    API scanned it at once and logged 'cannot read' for files its peers had
+    just removed (809 lines on one terminal on 1 Dec 2026)."""
+    import threading
+
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    ids = _old_jobs(tmp_jobs_dir, 300)
+    scans = []
+    real_prune_claimed = jobs._prune_claimed
+
+    def counting_prune_claimed(*args, **kwargs):
+        scans.append(threading.get_ident())
+        time.sleep(0.05)  # hold the claim while the peers arrive
+        return real_prune_claimed(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "_prune_claimed", counting_prune_claimed)
+    peers = 11
+    barrier = threading.Barrier(peers)
+    results = []
+
+    def api_startup():
+        barrier.wait()
+        results.append(jobs.prune_old_jobs(max_age_seconds=24 * 3600))
+
+    threads = [threading.Thread(target=api_startup) for _ in range(peers)]
+    with caplog.at_level("WARNING", logger="mt5api"):
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+    assert len(scans) == 1
+    assert sorted(results) == [0] * (peers - 1) + [len(ids)]
+    assert not any((tmp_jobs_dir / f"{jid}.json").exists() for jid in ids)
+    assert not any("backtest prune" in rec.message for rec in caplog.records)
+    assert (tmp_jobs_dir / jobs.PRUNE_MARKER_NAME).exists()
+    assert not (tmp_jobs_dir / jobs.PRUNE_LOCK_NAME).exists()
+
+
+def test_prune_returns_at_once_while_a_peer_holds_the_claim(tmp_jobs_dir, monkeypatch):
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    (jid,) = _old_jobs(tmp_jobs_dir, 1)
+    lock = tmp_jobs_dir / jobs.PRUNE_LOCK_NAME
+    lock.write_text("4242 0")
+    assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 0
+    assert (tmp_jobs_dir / f"{jid}.json").exists()
+    assert lock.exists(), "a peer's live claim must be left alone"
+    assert not (tmp_jobs_dir / jobs.PRUNE_MARKER_NAME).exists()
+
+
+def test_prune_takes_over_a_lock_left_by_a_prune_that_died(tmp_jobs_dir, monkeypatch, caplog):
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    (jid,) = _old_jobs(tmp_jobs_dir, 1)
+    lock = tmp_jobs_dir / jobs.PRUNE_LOCK_NAME
+    lock.write_text("4242 0")
+    dead = time.time() - jobs.PRUNE_LOCK_STALE_SECONDS - 60
+    os.utime(lock, (dead, dead))
+    with caplog.at_level("WARNING", logger="mt5api"):
+        assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 1
+    assert not (tmp_jobs_dir / f"{jid}.json").exists()
+    assert not lock.exists()
+    assert [p.name for p in tmp_jobs_dir.iterdir() if ".stale-" in p.name] == []
+    assert any("stale prune lock" in rec.message for rec in caplog.records)
+
+
+def test_prune_takes_over_a_lock_from_before_this_boot(tmp_jobs_dir, monkeypatch):
+    """The job folder lives on the host, so a VM killed mid-prune leaves its
+    lock behind; the next boot must not wait an hour to prune."""
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    (jid,) = _old_jobs(tmp_jobs_dir, 1)
+    lock = tmp_jobs_dir / jobs.PRUNE_LOCK_NAME
+    lock.write_text("4242 0")
+    before_boot = time.time() - 120
+    os.utime(lock, (before_boot, before_boot))
+    monkeypatch.setattr(jobs.psutil, "boot_time", lambda: time.time() - 60)
+    assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 1
+    assert not (tmp_jobs_dir / f"{jid}.json").exists()
+
+
+def test_prune_checks_the_marker_again_after_claiming(tmp_jobs_dir, monkeypatch):
+    """A peer can finish its prune between our marker check and our claim."""
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    (jid,) = _old_jobs(tmp_jobs_dir, 1)
+    marker = tmp_jobs_dir / jobs.PRUNE_MARKER_NAME
+    real_claim = jobs._claim_prune
+
+    def claim_after_a_peer_finished(lock):
+        marker.write_text(str(int(time.time())))
+        return real_claim(lock)
+
+    monkeypatch.setattr(jobs, "_claim_prune", claim_after_a_peer_finished)
+    assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 0
+    assert (tmp_jobs_dir / f"{jid}.json").exists()
+    assert not (tmp_jobs_dir / jobs.PRUNE_LOCK_NAME).exists()
+
+
+def test_prune_releases_its_claim_when_the_scan_fails(tmp_jobs_dir, monkeypatch):
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    _old_jobs(tmp_jobs_dir, 1)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(jobs, "_prune_claimed", broken)
+    with pytest.raises(RuntimeError):
+        jobs.prune_old_jobs(max_age_seconds=24 * 3600)
+    assert not (tmp_jobs_dir / jobs.PRUNE_LOCK_NAME).exists()
+
+
+def test_a_long_prune_keeps_its_claim_fresh(tmp_jobs_dir, monkeypatch):
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    monkeypatch.setattr(jobs, "PRUNE_LOCK_REFRESH_EVERY", 2)
+    _old_jobs(tmp_jobs_dir, 6)
+    refreshed = []
+    monkeypatch.setattr(jobs, "_refresh_lock", refreshed.append)
+    assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 6
+    assert len(refreshed) == 3
+    assert set(refreshed) == {str(tmp_jobs_dir / jobs.PRUNE_LOCK_NAME)}
+
+
+def test_prune_skips_a_file_removed_after_the_scan_without_a_warning(
+    tmp_jobs_dir, monkeypatch, caplog
+):
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    gone, kept = _old_jobs(tmp_jobs_dir, 2)
+    gone_path = str(tmp_jobs_dir / f"{gone}.json")
+    real_open = open
+
+    def open_after_a_peer_removed_it(path, *args, **kwargs):
+        if str(path) == gone_path:
+            raise FileNotFoundError(2, "No such file or directory", path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(jobs, "open", open_after_a_peer_removed_it, raising=False)
+    with caplog.at_level("WARNING", logger="mt5api"):
+        assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 1
+    assert not (tmp_jobs_dir / f"{kept}.json").exists()
+    assert not any("cannot read" in rec.message for rec in caplog.records)
+
+
+def test_removing_state_that_is_already_gone_does_not_warn(tmp_jobs_dir, caplog):
+    with caplog.at_level("WARNING", logger="mt5api"):
+        jobs._remove_job_state(str(tmp_jobs_dir / "gone.json"), "f0" * 16)
+    assert not any("cannot remove" in rec.message for rec in caplog.records)
+
+
 def test_summary_parser_returns_all_keys_for_empty_html():
     summary = jobs.parse_report_summary("")
     expected_keys = {

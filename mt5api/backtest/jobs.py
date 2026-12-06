@@ -18,6 +18,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import psutil
+
 from mt5api.config import (
     ACCOUNT,
     BACKTEST_JOB_DIR,
@@ -62,6 +64,17 @@ PRUNE_MIN_ENTRIES = 1000
 # the first process to pass the gate scans the whole directory per interval.
 PRUNE_INTERVAL_SECONDS = 24 * 3600
 PRUNE_MARKER_NAME = ".job-prune-marker"
+# The marker is only written once a prune finishes, and when a whole VM boots
+# all its APIs pass the marker check together. The run is therefore claimed
+# first with an O_CREAT|O_EXCL lock file: one API prunes, its peers return at
+# once. A lock from before this OS boot, or older than PRUNE_LOCK_STALE_SECONDS,
+# belongs to a prune that died and is taken over; a running prune refreshes its
+# lock as it goes, so a slow one is never mistaken for a dead one. The boot check
+# matters because the job folder lives on the host and keeps the lock when a VM
+# is killed mid-prune, and the prune only runs at API startup.
+PRUNE_LOCK_NAME = ".job-prune-lock"
+PRUNE_LOCK_STALE_SECONDS = 3600
+PRUNE_LOCK_REFRESH_EVERY = 500
 
 # _remove_job_state does an unbounded shutil.rmtree keyed on jobId read back
 # from a state file inside BACKTEST_JOB_DIR — a directory every backtest API
@@ -336,6 +349,8 @@ def _remove_job_state(json_path: str, job_id: str | None) -> None:
                 shutil.rmtree(target)
             else:
                 os.remove(target)
+        except FileNotFoundError:
+            pass  # already gone: removed by hand or by an earlier prune
         except OSError as exc:
             log.warning("backtest prune: cannot remove %s: %s", target, exc)
 
@@ -363,11 +378,114 @@ def prune_old_jobs(max_age_seconds: int | None = None) -> int:
     if not os.path.isdir(BACKTEST_JOB_DIR):
         return 0
     marker = os.path.join(BACKTEST_JOB_DIR, PRUNE_MARKER_NAME)
+    if _marker_is_fresh(marker):
+        return 0
+    lock = os.path.join(BACKTEST_JOB_DIR, PRUNE_LOCK_NAME)
+    if not _claim_prune(lock):
+        return 0
     try:
-        if time.time() - os.path.getmtime(marker) < PRUNE_INTERVAL_SECONDS:
+        # A peer may have finished a prune between our marker check and the
+        # claim; its marker is fresh now and there is nothing left to do.
+        if _marker_is_fresh(marker):
             return 0
+        pruned = _prune_claimed(marker, lock, max_age_seconds)
+    finally:
+        _release_prune(lock)
+    if pruned:
+        log.info(
+            "backtest prune: retired %d terminal job(s) older than %ds",
+            pruned,
+            max_age_seconds,
+        )
+    return pruned
+
+
+def _marker_is_fresh(marker: str) -> bool:
+    try:
+        return time.time() - os.path.getmtime(marker) < PRUNE_INTERVAL_SECONDS
     except OSError:
+        return False
+
+
+def _claim_prune(lock: str) -> bool:
+    """Take the VM-wide prune claim; False when a live peer already holds it.
+
+    O_CREAT|O_EXCL is atomic on NTFS and on the SMB share the VMs use, so of
+    all the APIs a VM boot starts together exactly one gets the lock. A lock
+    left by a prune that died (VM killed mid-scan) is retired by renaming it
+    to a name of our own first: only one peer's rename can succeed, the
+    others see FileNotFoundError and back off, so a stale lock is taken over
+    once rather than by every API at the same time. A peer that read the old
+    lock's age just before the winner replaced it can still rename the new
+    lock away and prune beside the winner; that leaves two scans, not a
+    failure, because each skips files the other removed.
+    """
+    if _create_lock(lock):
+        return True
+    try:
+        age = time.time() - os.path.getmtime(lock)
+    except FileNotFoundError:
+        return _create_lock(lock)  # the holder released it a moment ago
+    except OSError:
+        return False
+    if age < PRUNE_LOCK_STALE_SECONDS and not _before_this_boot(time.time() - age):
+        return False
+    retired = "%s.stale-%d-%d" % (lock, os.getpid(), threading.get_ident())
+    try:
+        os.rename(lock, retired)
+    except OSError:
+        return False  # a peer took the stale lock over first
+    try:
+        os.remove(retired)
+    except OSError:
+        pass  # a leftover .stale file is harmless: prune skips non-.json names
+    log.warning("backtest prune: took over a stale prune lock (%ds old)", int(age))
+    return _create_lock(lock)
+
+
+def _before_this_boot(stamp: float) -> bool:
+    # An API starts minutes after its VM boots, so a claim made in this boot
+    # is stamped well after boot_time even with some host/guest clock skew.
+    try:
+        return stamp < psutil.boot_time()
+    except Exception:  # noqa: BLE001 - unknown boot time: fall back to the age rule
+        return False
+
+
+def _create_lock(lock: str) -> bool:
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        log.warning("backtest prune: cannot create lock %s: %s", lock, exc)
+        return False
+    try:
+        os.write(fd, ("%d %d" % (os.getpid(), int(time.time()))).encode("ascii"))
+    except OSError:
+        pass  # the file's existence is the claim; its content is only a hint
+    finally:
+        os.close(fd)
+    return True
+
+
+def _refresh_lock(lock: str) -> None:
+    try:
+        os.utime(lock, None)
+    except OSError:
+        pass  # worst case a very slow prune is taken over; peers skip gone files
+
+
+def _release_prune(lock: str) -> None:
+    try:
+        os.remove(lock)
+    except FileNotFoundError:
         pass
+    except OSError as exc:
+        log.warning("backtest prune: cannot remove lock %s: %s", lock, exc)
+
+
+def _prune_claimed(marker: str, lock: str, max_age_seconds: int) -> int:
     try:
         with os.scandir(BACKTEST_JOB_DIR) as entries:
             listed = list(entries)
@@ -377,8 +495,10 @@ def prune_old_jobs(max_age_seconds: int | None = None) -> int:
         return 0
     cutoff = time.time() - max_age_seconds
     pruned = 0
-    for entry in listed:
-        if entry.name == PRUNE_MARKER_NAME or not entry.name.endswith(".json"):
+    for index, entry in enumerate(listed, 1):
+        if index % PRUNE_LOCK_REFRESH_EVERY == 0:
+            _refresh_lock(lock)
+        if not entry.name.endswith(".json"):
             continue
         try:
             if entry.stat(follow_symlinks=False).st_mtime >= cutoff:
@@ -388,6 +508,10 @@ def prune_old_jobs(max_age_seconds: int | None = None) -> int:
         try:
             with open(entry.path, "r", encoding="utf-8") as handle:
                 job = json.load(handle)
+        except FileNotFoundError:
+            # Removed since the scan listed it: a peer's prune (one that took
+            # over a lock it thought stale) or the job's own clean-up.
+            continue
         except (OSError, json.JSONDecodeError) as exc:
             log.warning("backtest prune: cannot read %s: %s", entry.name, exc)
             continue
@@ -396,12 +520,6 @@ def prune_old_jobs(max_age_seconds: int | None = None) -> int:
         _remove_job_state(entry.path, job.get("jobId"))
         pruned += 1
     _touch(marker)
-    if pruned:
-        log.info(
-            "backtest prune: retired %d terminal job(s) older than %ds",
-            pruned,
-            max_age_seconds,
-        )
     return pruned
 
 
