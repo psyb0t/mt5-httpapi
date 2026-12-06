@@ -6,6 +6,13 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.39.1]: 2026-12-06
+
+### Fixed
+
+- **`utc_offset: auto` no longer saves a wrong offset from a closed market, and a wrong saved value now recovers.** Two hours after the Friday close, the last forex and metal ticks of a UTC+2 broker are exactly as old as its offset, so `tick time - UTC` read as 0 and passed the "within 5 minutes of a whole step" test; the closed symbols agreed, and a 0 was saved and served on every timestamp. On the weekend that followed, the four closed symbols then outvoted the one live crypto symbol every minute (`symbols disagree`), so the wrong value never corrected itself. Now a tick counts only when it moved since the previous measurement and lands near a whole step, stale ticks are dropped before the symbols are compared, a single fresh symbol is used but only after the usual run of confirmations (three readings for a jump that is not a daylight saving step), nothing is measured while the terminal is not connected to its trade server, and every save is logged with the readings behind it. A terminal with a wrong saved value moves to the right one within a few minutes of the next start once one measured symbol is trading. See [docs/rest-api.md](docs/rest-api.md#broker-time-vs-real-utc).
+- **The plugin manifests move to 4.39.1.** The Codex manifest and the OpenClaw plugin carry the new version.
+
 ## [v4.39.0]: 2026-12-06
 
 ### Added

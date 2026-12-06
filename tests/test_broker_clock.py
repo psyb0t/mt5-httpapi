@@ -2,6 +2,7 @@
 
 import email.utils
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -74,8 +75,12 @@ def test_symbols_that_disagree_are_refused():
     assert reason == "symbols disagree"
 
 
-def test_a_single_symbol_broker_is_measured():
-    assert bc.decide([fresh(H)], 0, bc.STATUS_FALLBACK, bc.History())[0] == H
+def test_a_single_fresh_symbol_is_measured_only_after_the_confirmations():
+    """A broker with one live symbol (or a weekend with only crypto open) is
+    still measured, but one reading is never a first measurement shortcut."""
+    history = bc.History()
+    assert bc.decide([fresh(H)], 0, bc.STATUS_FALLBACK, history)[0] is None
+    assert bc.decide([fresh(H)], 0, bc.STATUS_FALLBACK, history) == (H, "changed")
 
 
 def test_a_reading_outside_fourteen_hours_is_refused():
@@ -224,6 +229,218 @@ def test_read_offsets_uses_the_shortest_symbol_per_prefix():
             seen.append(args[0])
         return fn(*args, **kwargs)
 
-    readings = bc.read_offsets(fake, call, 0.0)
+    last_ticks = {}
+    readings = bc.read_offsets(fake, call, 0.0, last_ticks)
     assert seen == ["EURUSD", "GBPUSD.r"]
-    assert all(abs(r - 2 * H) < 5 for r in readings)
+    assert [r.symbol for r in readings] == ["EURUSD", "GBPUSD.r"]
+    assert all(abs(r.offset - 2 * H) < 5 for r in readings)
+    assert set(last_ticks) == {"EURUSD", "GBPUSD.r"}
+
+
+def test_a_tick_counts_as_moved_only_when_it_changed_since_the_previous_read():
+    ticks = {"EURUSD": 1700000000000, "GBPUSD": 1700000000000}
+    fake = SimpleNamespace(
+        symbols_get=lambda group=None: [SimpleNamespace(name=n) for n in ticks],
+        symbol_select=lambda name, enable: True,
+        symbol_info_tick=lambda name: SimpleNamespace(time=ticks[name] // 1000,
+                                                      time_msc=ticks[name]),
+    )
+    last_ticks = {}
+    call = lambda fn, *args, **kwargs: fn(*args, **kwargs)  # noqa: E731
+    assert [r.moved for r in bc.read_offsets(fake, call, 0.0, last_ticks)] == [False, False]
+    ticks["EURUSD"] += 250
+    assert [r.moved for r in bc.read_offsets(fake, call, 0.0, last_ticks)] == [True, False]
+
+
+class FakeTerminal:
+    """Stands in for `m` in measure_once. `ticks` maps a symbol to a function
+    giving its latest tick as `broker time - now` in seconds, or None for no
+    tick. A symbol listed in `frozen` keeps the tick it had the first time it
+    was read, the way a closed market does."""
+
+    def __init__(self, ticks, frozen=(), connected=True):
+        self.ticks = ticks
+        self.frozen = set(frozen)
+        self.connected = connected
+        self.seen = {}
+        self.counter = 0
+        self.tick_reads = 0
+
+    def _tick(self, name):
+        self.tick_reads += 1
+        if name in self.frozen and name in self.seen:
+            stamp = self.seen[name]
+        else:
+            offset = self.ticks[name]()
+            if offset is None:
+                return None
+            # A live tick moves by at least a millisecond between reads.
+            self.counter += 1
+            stamp = int((time.time() + offset) * 1000) + self.counter
+            self.seen[name] = stamp
+        return SimpleNamespace(time=stamp // 1000, time_msc=stamp)
+
+    def __call__(self, fn, *args, **kwargs):
+        name = fn.__name__
+        if name == "symbols_get":
+            return [SimpleNamespace(name=n) for n in self.ticks]
+        if name == "symbol_select":
+            return True
+        if name == "terminal_info":
+            return SimpleNamespace(connected=self.connected)
+        if name == "symbol_info_tick":
+            return self._tick(args[0])
+        raise AssertionError(f"unexpected SDK call {name}")
+
+
+@pytest.fixture
+def clock(monkeypatch, tmp_path):
+    """measure_once wired to a FakeTerminal, a host clock equal to the guest
+    clock and a state file in tmp_path. Returns a function that installs the
+    terminal and the starting saved value, then runs init()."""
+    import contextlib
+
+    from mt5api import mt5client
+
+    path = str(tmp_path / bc.STATE_BASENAME)
+    monkeypatch.setattr(bc, "UTC_OFFSET_AUTO", True)
+    monkeypatch.setattr(bc, "state_path", lambda: path)
+    monkeypatch.setattr(bc, "reference_utc_delta", lambda: (0.0, bc.CLOCK_HOST))
+    monkeypatch.setattr(mt5client, "session", lambda **_: contextlib.nullcontext())
+    monkeypatch.setattr(mt5client, "ensure_initialized", lambda: True)
+    for name, value in (("_offset", 0), ("_status", bc.STATUS_FALLBACK),
+                        ("_measured_at", None), ("_clock", None), ("_last_error", None)):
+        monkeypatch.setattr(bc, name, value)
+    monkeypatch.setattr(bc, "_history", bc.History())
+    monkeypatch.setattr(bc, "_last_ticks", {})
+
+    def setup(terminal, saved=None):
+        monkeypatch.setattr(mt5client, "m", terminal)
+        if saved is not None:
+            bc._save(path, saved, 1700000000.0, bc.CLOCK_HOST)
+        bc.init(path)
+        return path
+
+    return setup
+
+
+def saved_file(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def test_closing_ticks_exactly_one_offset_old_never_replace_the_saved_value(clock):
+    """The weekend incident: about two hours after the Friday close, the last
+    ticks of a UTC+2 broker are as old as its offset, so `tick - UTC` reads
+    close to 0 and the closed symbols agreed on a 0 that was then saved."""
+    terminal = FakeTerminal({
+        "EURUSD": lambda: 50.0, "GBPUSD": lambda: 50.0, "USDJPY": lambda: 50.0,
+        "XAUUSD": lambda: -250.0, "BTCUSD": lambda: None,
+    }, frozen=("EURUSD", "GBPUSD", "USDJPY", "XAUUSD"))
+    path = clock(terminal, saved=2 * H)
+    for _ in range(2 * bc.CONFIRMATIONS_FOR_OTHER_JUMPS):
+        bc.measure_once()
+    assert (bc.offset_seconds(), bc._status) == (2 * H, bc.STATUS_SAVED)
+    assert saved_file(path) == {"offset_seconds": 2 * H, "measured_at": 1700000000.0,
+                                "clock": bc.CLOCK_HOST}
+
+
+def test_stale_readings_do_not_vote_against_a_fresh_one():
+    """Weekend shape: four closed-market symbols a day old, one live crypto
+    symbol. The stale ones used to make it "symbols disagree" forever."""
+    stale = [-106477.0, -106477.0, -106477.0, -106778.0]
+    readings = stale[:3] + [2 * H + 1.0] + stale[3:]
+    moved = [False, False, False, True, False]
+    assert bc.decide(readings, 2 * H, bc.STATUS_SAVED, bc.History(), moved) == (
+        2 * H, "unchanged")
+
+
+def test_stale_readings_are_dropped_by_their_residual_even_when_moved():
+    readings = [2 * H - 4000.0, 2 * H - 4100.0, 2 * H + 1.0]
+    assert bc.decide(readings, 2 * H, bc.STATUS_SAVED, bc.History()) == (2 * H, "unchanged")
+
+
+def test_two_fresh_readings_must_still_agree():
+    value, reason = bc.decide([fresh(2 * H), fresh(3 * H)], 2 * H, bc.STATUS_SAVED,
+                              bc.History(), [True, True])
+    assert (value, reason) == (None, "symbols disagree")
+
+
+def test_no_fresh_reading_is_stale_ticks():
+    value, reason = bc.decide([fresh(2 * H), fresh(2 * H)], 2 * H, bc.STATUS_SAVED,
+                              bc.History(), [False, False])
+    assert (value, reason) == (None, "stale ticks (market closed?)")
+
+
+def test_a_single_fresh_reading_never_changes_a_known_value_at_once():
+    history = bc.History()
+    for _ in range(bc.CONFIRMATIONS_FOR_CHANGE - 1):
+        assert bc.decide([fresh(3 * H)], 2 * H, bc.STATUS_MEASURED, history)[0] is None
+    assert bc.decide([fresh(3 * H)], 2 * H, bc.STATUS_MEASURED, history) == (3 * H, "changed")
+
+
+def test_a_wrong_saved_zero_recovers_from_one_live_symbol_and_survives_a_restart(clock):
+    """The weekend state after the incident: 0 saved, forex and metal closed
+    since Friday, crypto live at UTC+2. It moves to 7200 after the
+    confirmations and the next start loads 7200."""
+    terminal = FakeTerminal({
+        "EURUSD": lambda: -106477.0, "GBPUSD": lambda: -106477.0,
+        "USDJPY": lambda: -106477.0, "BTCUSD": lambda: 2 * H + 1.0,
+        "XAUUSD": lambda: -106778.0,
+    }, frozen=("EURUSD", "GBPUSD", "USDJPY", "XAUUSD"))
+    path = clock(terminal, saved=0)
+    assert (bc.offset_seconds(), bc._status) == (0, bc.STATUS_SAVED)
+    bc.measure_once()  # takes the first tick of every symbol: nothing moved yet
+    assert bc._last_error == "stale ticks (market closed?)"
+    for _ in range(bc.CONFIRMATIONS_FOR_OTHER_JUMPS - 1):
+        bc.measure_once()
+        assert bc.offset_seconds() == 0
+        assert saved_file(path)["offset_seconds"] == 0
+    bc.measure_once()
+    assert (bc.offset_seconds(), bc._status) == (2 * H, bc.STATUS_MEASURED)
+    assert saved_file(path)["offset_seconds"] == 2 * H
+
+    bc._offset, bc._status = 0, bc.STATUS_FALLBACK
+    bc.init(path)
+    assert (bc.offset_seconds(), bc._status) == (2 * H, bc.STATUS_SAVED)
+
+
+def test_nothing_is_measured_or_saved_while_the_terminal_is_not_connected(clock):
+    """A terminal still logging in can answer with cached or local-clock
+    quotes. Here every tick reads 0, which would otherwise be accepted."""
+    terminal = FakeTerminal({"EURUSD": lambda: 0.0, "GBPUSD": lambda: 0.0},
+                            connected=False)
+    path = clock(terminal)
+    for _ in range(2 * bc.CONFIRMATIONS_FOR_OTHER_JUMPS):
+        bc.measure_once()
+    assert terminal.tick_reads == 0
+    assert (bc.offset_seconds(), bc._status) == (0, bc.STATUS_FALLBACK)
+    assert bc._last_error == "terminal not connected to its trade server"
+    assert not os.path.exists(path)
+
+
+def test_a_reconnect_starts_the_moved_check_over(clock):
+    """The jump from cached quotes to the server's on reconnect is not a live
+    tick."""
+    terminal = FakeTerminal({"EURUSD": lambda: fresh(2 * H), "GBPUSD": lambda: fresh(2 * H)})
+    clock(terminal)
+    bc.measure_once()
+    terminal.connected = False
+    bc.measure_once()
+    terminal.connected = True
+    bc.measure_once()
+    assert bc._last_error == "stale ticks (market closed?)"
+    bc.measure_once()
+    assert (bc.offset_seconds(), bc._status) == (2 * H, bc.STATUS_MEASURED)
+
+
+def test_every_save_is_logged_with_its_readings_and_reason(clock, monkeypatch):
+    lines = []
+    monkeypatch.setattr(bc.log, "info", lambda msg, *args: lines.append(msg % args))
+    terminal = FakeTerminal({"EURUSD": lambda: fresh(2 * H), "GBPUSD": lambda: fresh(2 * H)})
+    clock(terminal, saved=2 * H)
+    bc.measure_once()
+    bc.measure_once()
+    saves = [line for line in lines if "saved to" in line]
+    assert len(saves) == 1
+    assert "unchanged" in saves[0] and "EURUSD +7198" in saves[0]

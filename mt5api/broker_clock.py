@@ -9,14 +9,18 @@ this module works the offset out instead:
   the wickworks sidecar, because the guest's own clock is only as good as its
   last time sync (Windows' internet sync fails in the VM). The guest clock is
   the fallback, and the status says which one was used.
-- A measurement reads the latest tick of a few busy near-24h symbols and
-  rounds `tick time - reference UTC` to 30 minutes. `decide` only accepts it
-  when the symbols agree, the freshest tick is close to a whole step (a stale
-  tick from a closed market is not), the value is inside +-14 h, and a change
-  from a known value is exactly one hour (a daylight saving step). Any other
-  change needs CONFIRMATIONS_FOR_OTHER_JUMPS identical readings in a row.
-- A change from a known value also needs CONFIRMATIONS_FOR_CHANGE readings in a
-  row, so one odd reading never shifts every timestamp.
+- A measurement runs only while the terminal is connected to its trade
+  server, reads the latest tick of a few busy near-24h symbols and rounds
+  `tick time - reference UTC` to 30 minutes.
+- Only fresh readings vote: the symbol's tick moved since the previous
+  measurement and lands close to a whole step. A closed market's last tick
+  fails the first test even when its age happens to be a whole number of
+  steps, which the second test alone cannot see (see decide).
+- `decide` accepts a value inside +-14 h that the fresh symbols agree on. A
+  change from a known value needs CONFIRMATIONS_FOR_CHANGE readings in a row
+  when it is one daylight saving step and CONFIRMATIONS_FOR_OTHER_JUMPS for
+  any other jump, so one odd reading never shifts every timestamp and a wrong
+  saved value still gives way.
 - The accepted value is saved next to the terminal and loaded on the next
   start, so a restart on a weekend keeps the right value until the market
   opens.
@@ -49,7 +53,9 @@ from mt5api.logger import log
 OFFSET_STEP_SECONDS = 1800
 # A fresh tick lands this close to a whole step: request latency plus the
 # reference clock's one-second resolution plus normal quote gaps. A tick from
-# a closed market is minutes to days old and misses it.
+# a closed market is minutes to days old and usually misses it, but one in
+# three such ages lands within it by chance, so a tick must also have moved
+# since the previous measurement to count as fresh.
 MAX_RESIDUAL_SECONDS = 300
 # Real offsets run from UTC-12 to UTC+14.
 MAX_ABS_OFFSET_SECONDS = 14 * 3600
@@ -85,6 +91,16 @@ CLOCK_HOST = "host"
 CLOCK_VM = "vm"
 
 
+@dataclass(frozen=True)
+class Reading:
+    """One symbol's `tick time - reference UTC`, and whether its tick moved
+    since the previous measurement (a closed market's tick never does)."""
+
+    symbol: str
+    offset: float
+    moved: bool
+
+
 @dataclass
 class History:
     """Readings that were not applied yet, for the confirmation rules."""
@@ -101,6 +117,10 @@ _measured_at: float | None = None
 _clock: str | None = None
 _last_error: str | None = None
 _history = History()
+# Each measured symbol's tick time_msc at the previous measurement, to tell a
+# live tick from a frozen one. Cleared while the terminal is not connected, so
+# the jump from cached quotes to the server's on reconnect is not "moving".
+_last_ticks: dict[str, int] = {}
 
 
 def offset_seconds() -> int:
@@ -203,31 +223,49 @@ def round_offset(raw: float) -> int:
     return int(round(raw / OFFSET_STEP_SECONDS)) * OFFSET_STEP_SECONDS
 
 
+def _is_fresh(reading: float, moved: bool) -> bool:
+    return moved and abs(reading - round_offset(reading)) <= MAX_RESIDUAL_SECONDS
+
+
 def decide(readings: list[float], current: int, status: str,
-           history: History) -> tuple[int | None, str]:
+           history: History, moved: list[bool] | None = None) -> tuple[int | None, str]:
     """Pick the offset a set of raw readings supports, or None with the reason.
 
-    `readings` are `tick time - reference UTC` in seconds, one per symbol.
-    Updates `history` for the confirmation rules."""
+    `readings` are `tick time - reference UTC` in seconds, one per symbol;
+    `moved` says per reading whether that tick moved since the previous
+    measurement (None: all did). Updates `history` for the confirmation rules.
+
+    Stale readings are dropped before anything is counted, so a closed
+    market cannot outvote a live one: on a weekend the forex and metal ticks
+    are a day old and only crypto is fresh. One fresh reading is still used,
+    because on a weekend that is all there is and a wrong saved value must be
+    able to recover, but it is never a first measurement shortcut and never
+    changes a known value without the usual run of confirmations. Two or more
+    fresh readings must agree, as before.
+
+    The residual test alone is not enough: a tick that is a whole number of
+    30-minute steps old lands on a step too. Two hours after a Friday close a
+    UTC+2 broker's last ticks read as 0, all agree, and that 0 was once saved.
+    Hence the `moved` test."""
     if not readings:
         return None, "no ticks"
-    freshest = max(readings)
-    candidate = round_offset(freshest)
-    if abs(freshest - candidate) > MAX_RESIDUAL_SECONDS:
+    if moved is None:
+        moved = [True] * len(readings)
+    fresh = [r for r, mv in zip(readings, moved, strict=True) if _is_fresh(r, mv)]
+    if not fresh:
         return None, "stale ticks (market closed?)"
+    candidate = round_offset(max(fresh))
     if abs(candidate) > MAX_ABS_OFFSET_SECONDS:
         return None, "reading outside +-14h"
-    agreeing = sum(
-        1 for r in readings
-        if round_offset(r) == candidate and abs(r - candidate) <= MAX_RESIDUAL_SECONDS
-    )
-    if agreeing < min(MIN_AGREEING_SYMBOLS, len(readings)):
+    single = len(fresh) == 1
+    agreeing = sum(1 for r in fresh if round_offset(r) == candidate)
+    if not single and agreeing < MIN_AGREEING_SYMBOLS:
         return None, "symbols disagree"
 
     if candidate == current and status in (STATUS_MEASURED, STATUS_SAVED, STATUS_STATIC):
         history.pending, history.count = None, 0
         return candidate, "unchanged"
-    if status == STATUS_FALLBACK:
+    if status == STATUS_FALLBACK and not single:
         history.pending, history.count = None, 0
         return candidate, "first measurement"
 
@@ -257,21 +295,51 @@ def _measure_symbols(mt5, call) -> list[str]:
     return found
 
 
-def read_offsets(mt5, call, delta: float) -> list[float]:
-    """`tick time - reference UTC` for each measured symbol with a tick."""
+def read_offsets(mt5, call, delta: float,
+                 last_ticks: dict[str, int] | None = None) -> list[Reading]:
+    """`tick time - reference UTC` for each measured symbol with a tick.
+
+    `last_ticks` holds each symbol's tick time_msc from the previous call and
+    is updated in place; a symbol absent from it counts as not moved."""
+    if last_ticks is None:
+        last_ticks = {}
     readings = []
     for name in _measure_symbols(mt5, call):
         call(mt5.symbol_select, name, True)
         tick = call(mt5.symbol_info_tick, name)
-        stamp = getattr(tick, "time_msc", 0) or 0
-        broker = stamp / 1000.0 if stamp else float(getattr(tick, "time", 0) or 0)
-        if broker <= 0:
+        stamp = int(getattr(tick, "time_msc", 0) or 0)
+        if not stamp:
+            stamp = int(getattr(tick, "time", 0) or 0) * 1000
+        if stamp <= 0:
             continue
-        readings.append(broker - (time.time() + delta))
+        previous = last_ticks.get(name)
+        last_ticks[name] = stamp
+        moved = previous is not None and stamp > previous
+        readings.append(Reading(name, stamp / 1000.0 - (time.time() + delta), moved))
     return readings
 
 
-def apply(value: int, reason: str, clock: str, path: str | None = None) -> None:
+def _describe(readings: list[Reading]) -> str:
+    """Readings for the log: symbol, rounded offset, and `frozen` for a tick
+    that did not move."""
+    return "[" + ", ".join(
+        f"{r.symbol} {round(r.offset):+d}{'' if r.moved else ' frozen'}" for r in readings
+    ) + "]"
+
+
+def _connected(mt5, call) -> bool:
+    """Whether the terminal is connected to its trade server
+    (TERMINAL_CONNECTED). A terminal still starting or reconnecting can answer
+    symbol_info_tick with cached quotes, which are no measurement."""
+    info = call(mt5.terminal_info)
+    return bool(getattr(info, "connected", False))
+
+
+def apply(value: int, reason: str, clock: str, path: str | None = None,
+          readings: str = "") -> None:
+    """Make an accepted measurement current and save it. Only measure_once
+    calls this, and only with a value decide() accepted from fresh readings;
+    every save is logged with those readings so a wrong value can be traced."""
     global _offset, _status, _measured_at, _clock, _last_error
     now = time.time()
     with _lock:
@@ -281,12 +349,22 @@ def apply(value: int, reason: str, clock: str, path: str | None = None) -> None:
     if value != old:
         log.warning("Broker UTC offset changed: %+.1fh -> %+.1fh (%s, %s clock)",
                     old / 3600, value / 3600, reason, clock)
-    _save(path or state_path(), value, now, clock)
+    target = path or state_path()
+    log.info("Broker UTC offset %+ds saved to %s (%s; readings %s, %s clock)",
+             value, target, reason, readings, clock)
+    _save(target, value, now, clock)
+
+
+def _reject(reason: str, readings: str, clock: str) -> None:
+    global _last_error
+    with _lock:
+        _last_error = reason
+    log.info("Broker UTC offset not updated: %s (readings %s, %s clock)",
+             reason, readings, clock)
 
 
 def measure_once() -> None:
     """One measurement under the SDK lock, applied when decide() accepts it."""
-    global _last_error
     import MetaTrader5 as mt5
 
     from mt5api.mt5client import ensure_initialized, m, session
@@ -294,19 +372,20 @@ def measure_once() -> None:
     delta, clock = reference_utc_delta()
     with session(bypass_queue_cap=True):
         if not ensure_initialized():
-            readings = []
-        else:
-            readings = read_offsets(mt5, m, delta)
+            _last_ticks.clear()
+            return _reject("terminal not initialized", "[]", clock)
+        if not _connected(mt5, m):
+            _last_ticks.clear()
+            return _reject("terminal not connected to its trade server", "[]", clock)
+        readings = read_offsets(mt5, m, delta, _last_ticks)
+    described = _describe(readings)
     with _lock:
         current, status = _offset, _status
-    value, reason = decide(readings, current, status, _history)
+    value, reason = decide([r.offset for r in readings], current, status, _history,
+                           [r.moved for r in readings])
     if value is None:
-        with _lock:
-            _last_error = reason
-        log.info("Broker UTC offset not updated: %s (readings %s, %s clock)",
-                 reason, [round(r) for r in readings], clock)
-        return
-    apply(value, reason, clock)
+        return _reject(reason, described, clock)
+    apply(value, reason, clock, readings=described)
 
 
 def _loop() -> None:
