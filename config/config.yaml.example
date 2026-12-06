@@ -59,6 +59,17 @@ disable_terminal_mcp: false
 # after one reboot, which start.bat does. See docs/operations.md.
 # desktop_heap_kb: 65536
 
+# "Max bars in chart" of every terminal (opt-in; unset keeps MT5's default,
+# 100000). It also limits how much history the terminal keeps per symbol and
+# timeframe: at 100000, M15 reaches back about 3 years and older date windows
+# come back empty. MT5 keeps the Options dialog value in Config/common.ini,
+# which start.bat deletes on every boot, so set it here: it is written into
+# each terminal's mt5start.ini ([Charts] MaxBars) on every boot. A whole number
+# from 5000 to 2147483647. More bars cost the terminal memory and disk. A
+# terminal entry's own `max_bars` overrides it. See
+# docs/installation-and-configuration.md.
+# max_bars: 500000
+
 # Default Strategy Tester timeout. Accepts the same duration strings as
 # utc_offset ("6h", "30m", "3h30m"). POST /backtest can override per job.
 backtest_timeout: "6h"
@@ -165,6 +176,8 @@ accounts:
 #   freeing the data dir so the tester can spawn it via /portable /config:.
 #   (MT5 is single-instance per portable data dir — a live terminal locks
 #   the dir and any second terminal64.exe exits silently with code 0.)
+# max_bars: optional per-terminal "Max bars in chart", overriding the
+#   top-level max_bars for this terminal only.
 # vm: optional VM name from vms.yaml. Routes this terminal's API to the
 #   specified VM container. Absent = default (routes to "mt5").
 #   See docs/multi-vm-setup.md for multi-VM setup.

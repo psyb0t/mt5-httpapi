@@ -674,3 +674,144 @@ def test_desktop_heap_kb_is_opt_in(tmp_path, monkeypatch, capsys, value, printed
     helper.main()
 
     assert capsys.readouterr().out == printed + "\n"
+
+
+# --- max_bars: [Charts] MaxBars in mt5start.ini --------------------------------
+# start.bat deletes Config/common.ini on every boot, so a "Max bars in chart"
+# set in the terminal's Options dialog is gone after the next reboot. max_bars
+# in config.yaml is written into mt5start.ini on every boot instead.
+
+
+def _write_ini_with(tmp_path, monkeypatch, cfg, instance="default", mode="live"):
+    helper = _load_config_helper_module()
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"api_token": "test-token", **cfg}), encoding="utf-8")
+    outpath = tmp_path / "mt5start.ini"
+    monkeypatch.setattr(helper, "CONFIG_PATH", str(path))
+    monkeypatch.setattr(
+        "sys.argv",
+        ["config_helper.py", "write_ini", "acme", "main", str(outpath), instance, mode],
+    )
+    helper.main()
+    return outpath.read_text(encoding="utf-8")
+
+
+def _max_bars_lines(content):
+    return [line for line in content.splitlines() if line.startswith("MaxBars=")]
+
+
+def test_without_max_bars_the_ini_leaves_the_terminal_default(tmp_path, monkeypatch):
+    content = _write_ini_with(
+        tmp_path, monkeypatch, {"terminals": [{"broker": "acme", "account": "main", "port": 5001}]}
+    )
+
+    assert "[Charts]" not in content
+    assert _max_bars_lines(content) == []
+
+
+@pytest.mark.parametrize("mode", ["live", "backtest"])
+def test_a_global_max_bars_is_written_for_every_terminal(tmp_path, monkeypatch, mode):
+    content = _write_ini_with(
+        tmp_path,
+        monkeypatch,
+        {
+            "max_bars": 500000,
+            "terminals": [{"broker": "acme", "account": "main", "port": 5001, "mode": mode}],
+        },
+        mode=mode,
+    )
+
+    assert "[Charts]\nMaxBars=500000\n" in content
+    assert _max_bars_lines(content) == ["MaxBars=500000"]
+
+
+def test_a_terminal_max_bars_overrides_the_global_one(tmp_path, monkeypatch):
+    content = _write_ini_with(
+        tmp_path,
+        monkeypatch,
+        {
+            "max_bars": 500000,
+            "terminals": [
+                {"broker": "acme", "account": "main", "port": 5001, "max_bars": 200000},
+                {
+                    "broker": "acme", "account": "main", "instance": "second",
+                    "port": 5002, "max_bars": 1000000,
+                },
+            ],
+        },
+        instance="second",
+    )
+
+    assert _max_bars_lines(content) == ["MaxBars=1000000"]
+
+
+def test_a_terminal_max_bars_applies_without_a_global_one(tmp_path, monkeypatch):
+    content = _write_ini_with(
+        tmp_path,
+        monkeypatch,
+        {"terminals": [{"broker": "acme", "account": "main", "port": 5001, "max_bars": "250000"}]},
+    )
+
+    assert _max_bars_lines(content) == ["MaxBars=250000"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [0, -1, 4999, 2**31, True, False, 1.5, 200000.0, "lots", "", "2e5", [100000], {"n": 1}],
+)
+def test_an_invalid_max_bars_is_ignored_with_a_warning(tmp_path, monkeypatch, capsys, bad):
+    content = _write_ini_with(
+        tmp_path,
+        monkeypatch,
+        {"max_bars": bad, "terminals": [{"broker": "acme", "account": "main", "port": 5001}]},
+    )
+
+    assert _max_bars_lines(content) == []
+    assert "max_bars" in capsys.readouterr().err
+
+
+def test_an_invalid_terminal_max_bars_falls_back_to_the_global_one(
+    tmp_path, monkeypatch, capsys
+):
+    content = _write_ini_with(
+        tmp_path,
+        monkeypatch,
+        {
+            "max_bars": 300000,
+            "terminals": [{"broker": "acme", "account": "main", "port": 5001, "max_bars": 10}],
+        },
+    )
+
+    assert _max_bars_lines(content) == ["MaxBars=300000"]
+    assert "terminal max_bars=10" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", [5000, 2**31 - 1])
+def test_max_bars_accepts_both_bounds(tmp_path, monkeypatch, value):
+    content = _write_ini_with(
+        tmp_path,
+        monkeypatch,
+        {"max_bars": value, "terminals": [{"broker": "acme", "account": "main", "port": 5001}]},
+    )
+
+    assert _max_bars_lines(content) == [f"MaxBars={value}"]
+
+
+@pytest.mark.parametrize("global_raw", [None, 500000, "300000", 10, True, "x"])
+@pytest.mark.parametrize(
+    "terminal",
+    [None, {}, {"max_bars": None}, {"max_bars": 200000}, {"max_bars": 0}, {"max_bars": " 6000 "}],
+)
+def test_the_api_reads_max_bars_with_the_same_rule_as_the_helper(global_raw, terminal):
+    """ARC9: config_helper.py cannot import mt5api, so the rule is duplicated
+    and the two copies must agree."""
+    from mt5api import config as api_config
+
+    helper = _load_config_helper_module()
+
+    assert api_config.max_bars_setting(global_raw, terminal) == helper.max_bars_setting(
+        global_raw, terminal
+    )
+    assert api_config.MAX_BARS_MIN == helper.MAX_BARS_MIN
+    assert api_config.MAX_BARS_MAX == helper.MAX_BARS_MAX
+    assert api_config.MAX_BARS_KEY == helper.MAX_BARS_KEY

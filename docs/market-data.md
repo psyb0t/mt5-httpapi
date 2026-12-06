@@ -197,7 +197,7 @@ Query params (rates):
 | `timeframe` | Defaults `M1` |
 | `count` | Signed integer (default `100`). Positive = N forward from `from` (or the last N if no `from`). Negative = `\|N\|` ending at `from` (or the last `\|N\|` if no `from`). Zero = empty result. Mutually exclusive with `to`. |
 | `from` | Anchor (real UTC). Omitted = now. Accepts unix seconds, `YYYY_MM_DD_HH_MM_SS`, or `YYYY_MM_DD` (midnight UTC). |
-| `to` | Range end (real UTC, same formats as `from`). Requires `from`. Returns all bars in `[from, to]`, no count cap beyond `terminal_info().maxbars`. Mutually exclusive with `count`. |
+| `to` | Range end (real UTC, same formats as `from`). Requires `from`. Returns only bars whose time is in `[from, to]` (inclusive), and `[]` when there are none, for example a window older than the terminal's history. No count cap beyond `terminal_info().maxbars`. Mutually exclusive with `count`. |
 
 Examples:
 - `?timeframe=H1&count=100`: last 100 H1 candles up to current bar
@@ -209,7 +209,7 @@ A `from` far before the data the terminal already holds makes MetaTrader downloa
 
 Use `count` when you want exactly N bars and do not care about the precise end time. Use `to` when you have a real window and want the whole damn thing. `count` adds weekend/holiday padding internally; `to` passes the range straight to `copy_rates_range`.
 
-**MaxBars cap:** MT5 returns at most `terminal_info().maxbars` rows per request (default 100,000, visible at `GET /terminal`). For long backfills (e.g. M1 over a year ≈ 525k bars) chunk the time range client-side and stitch the results.
+**MaxBars cap:** `terminal_info().maxbars` (visible at `GET /terminal`, MetaTrader's default 100,000) is the terminal's "Max bars in chart", and it limits two things. Per request, MetaTrader returns at most that many rows, and it answers nothing at all, not a shorter list, when a `count` reaches it, so a `count` whose absolute value is `maxbars` or more is refused with 400 and a body carrying `maxbars` and `max_count` (`maxbars - 1`, the largest `|count|` that works). For long backfills (for example M1 over a year, about 525k bars) chunk the time range client-side and stitch the results. It also sets the history depth: the terminal keeps about `maxbars` bars per symbol and timeframe, so at 100,000 M15 reaches back about 3 years and a window older than that returns `[]` however it is chunked. To keep more history, set [`max_bars`](installation-and-configuration.md#configconfigyaml) in `config.yaml`, which is written into the terminal's startup config on every boot; a change made in the terminal's Options dialog is lost at the next reboot.
 
 Symbols are auto-selected into MarketWatch on first access, so backfilling rarely-traded instruments works without a manual select step.
 
@@ -280,7 +280,7 @@ curl -X POST -H "Authorization: Bearer $MT5_API_TOKEN" \
 }
 ```
 
-Query params (ticks): same `count` / `from` / `to` model as rates: positive `count` = forward from `from`, negative = backward ending at `from`, `from+to` = range, `count` and `to` mutually exclusive, `to` requires `from`. **Without `from` you get the latest ticks**: the last `|count|` ticks up to now, whatever the sign of `count`, and the last 100 when you send no `count`. Ticks always come back oldest first, in every mode. MT5 has no call that reads ticks backward by count, so a backward read (a negative `count`, or no `from`) asks for a window ending at the anchor, starts at 60 seconds (longer for a big `count`) and doubles it until `|count|` ticks fit, 12 times at most, so the last window is 4096 times the first: about 2.8 days from the 60-second start, which crosses a weekend close, and longer for a `|count|` above 600. A symbol with no ticks in that time gives fewer than `|count|` ticks, or an empty array. Plus:
+Query params (ticks): same `count` / `from` / `to` model as rates: positive `count` = forward from `from`, negative = backward ending at `from`, `from+to` = range, `count` and `to` mutually exclusive, `to` requires `from`, and a `from+to` range returns only ticks whose time is in `[from, to]` (inclusive). **Without `from` you get the latest ticks**: the last `|count|` ticks up to now, whatever the sign of `count`, and the last 100 when you send no `count`. Ticks always come back oldest first, in every mode. MT5 has no call that reads ticks backward by count, so a backward read (a negative `count`, or no `from`) asks for a window ending at the anchor, starts at 60 seconds (longer for a big `count`) and doubles it until `|count|` ticks fit, 12 times at most, so the last window is 4096 times the first: about 2.8 days from the 60-second start, which crosses a weekend close, and longer for a `|count|` above 600. A symbol with no ticks in that time gives fewer than `|count|` ticks, or an empty array. Plus:
 
 | Param | Values | Default | Meaning |
 | --- | --- | --- | --- |

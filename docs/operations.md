@@ -72,7 +72,7 @@ make test-live LIVE_TESTS="tests/live/test_rest.py tests/live/test_mcp.py tests/
 
 `LIVE_ARGS` passes extra pytest arguments, for example `LIVE_ARGS="-k chartctl"`.
 
-Other target settings: `MT5_LIVE_INSTANCE` picks a terminal clone (default `default`), `MT5_LIVE_TIMEFRAME` sets the timeframe of the Chart Deployments test deployment (default `M15`), and `MT5_LIVE_COMPILE_WORK_DEPTH` / `MT5_LIVE_COMPILE_INCLUDE_DEPTH` are read by [`tests/live/test_compile_reach.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/live/test_compile_reach.py).
+Other target settings: `MT5_LIVE_INSTANCE` picks a terminal clone (default `default`), `MT5_LIVE_TIMEFRAME` sets the timeframe of the Chart Deployments test deployment (default `M15`), `MT5_LIVE_COMPILE_WORK_DEPTH` / `MT5_LIVE_COMPILE_INCLUDE_DEPTH` are read by [`tests/live/test_compile_reach.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/live/test_compile_reach.py), and `MT5_LIVE_MAX_BARS` is the `max_bars` that `config.yaml` sets for the target: [`tests/live/test_history_depth.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/live/test_history_depth.py) then checks that `GET /terminal` reports it as `maxbars`, and skips that check when it is empty.
 
 For a read-only regression check after deploying, run the health module on the Docker host with access to the deployment's logs:
 

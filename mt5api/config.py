@@ -154,6 +154,7 @@ def match_terminal_config(terms, broker=None, account=None, instance=None):
             "symbol_suffix": terminal.get("symbol_suffix"),
             "chartctl": terminal.get("chartctl"),
             "files": terminal.get("files"),
+            MAX_BARS_KEY: terminal.get(MAX_BARS_KEY),
         }
     return None
 
@@ -203,6 +204,58 @@ def files_enabled(files_block, terminal_override) -> bool:
         bool(feature_block(files_block).get("enabled", False))
         and terminal_override is not False
     )
+
+
+#: config.yaml key, top level and per terminal, for the terminal's "Max bars in
+#: chart", which scripts/config_helper.py write_ini writes as [Charts] MaxBars.
+MAX_BARS_KEY = "max_bars"
+#: The MT5 manual (Tools > Options > Charts) says the field's minimum is 5000.
+MAX_BARS_MIN = 5000
+#: TERMINAL_MAXBARS is an MQL5 int (CTerminalInfo::MaxBars returns int), so a
+#: larger value cannot be represented by the terminal.
+MAX_BARS_MAX = 2**31 - 1
+
+
+def _max_bars_value(raw):
+    """A max_bars value as an int, or None when it is not a whole number
+    between MAX_BARS_MIN and MAX_BARS_MAX. bool is refused even though it is
+    an int subclass: `max_bars: true` is a typo, not 1."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str) and re.fullmatch(r"\s*\d+\s*", raw):
+        value = int(raw)
+    else:
+        return None
+    if value < MAX_BARS_MIN or value > MAX_BARS_MAX:
+        return None
+    return value
+
+
+def max_bars_setting(global_raw, terminal_entry):
+    """This terminal's max_bars as (value, warnings). value is None when
+    neither the terminal nor the top level sets a valid one, and then the
+    terminal keeps MT5's own default. A terminal's own value wins over the top
+    level; an invalid one is reported and falls back to the top level, and an
+    invalid top level falls back to unset, so a typo never stops a boot.
+    Same rule as scripts/config_helper.py max_bars_setting, which writes the
+    value into mt5start.ini; that script cannot import this module."""
+    warnings = []
+    candidates = []
+    if isinstance(terminal_entry, dict) and terminal_entry.get(MAX_BARS_KEY) is not None:
+        candidates.append(("terminal " + MAX_BARS_KEY, terminal_entry.get(MAX_BARS_KEY)))
+    if global_raw is not None:
+        candidates.append((MAX_BARS_KEY, global_raw))
+    for label, raw in candidates:
+        value = _max_bars_value(raw)
+        if value is not None:
+            return value, warnings
+        warnings.append(
+            f"{label}={raw!r} is not a whole number from {MAX_BARS_MIN} to "
+            f"{MAX_BARS_MAX}; ignored"
+        )
+    return None, warnings
 
 
 def terminal_dir_candidates(brokers_dir, broker, account="", instance=DEFAULT_INSTANCE):
@@ -685,6 +738,17 @@ DISABLE_TERMINAL_MCP = terminal_mcp.wanted(
     load_yaml_config().get(terminal_mcp.CONFIG_KEY),
     _terminal_config,
 )
+
+# The "Max bars in chart" this terminal was started with, as config.yaml sets
+# it (None: MT5's own default). The terminal itself reports the value it runs
+# with as terminal_info().maxbars; GET /symbols/<symbol>/rates names both when
+# it refuses a count the terminal cannot serve.
+MAX_BARS, _max_bars_warnings = max_bars_setting(
+    load_yaml_config().get(MAX_BARS_KEY),
+    _terminal_config,
+)
+for _warning in _max_bars_warnings:
+    _setting_warning("%s", _warning)
 
 IDENTITY = make_identity(BROKER, ACCOUNT, INSTANCE)
 LOG_DIR = os.path.join(BASE_DIR, "logs")

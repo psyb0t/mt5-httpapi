@@ -145,6 +145,58 @@ def _feature_block(raw):
     return {}
 
 
+#: config.yaml key, top level and per terminal, for the terminal's "Max bars in
+#: chart", written as [Charts] MaxBars in mt5start.ini.
+MAX_BARS_KEY = "max_bars"
+#: The MT5 manual (Tools > Options > Charts) says the field's minimum is 5000.
+MAX_BARS_MIN = 5000
+#: TERMINAL_MAXBARS is an MQL5 int (CTerminalInfo::MaxBars returns int), so a
+#: larger value cannot be represented by the terminal.
+MAX_BARS_MAX = 2**31 - 1
+
+
+def _max_bars_value(raw):
+    """A max_bars value as an int, or None when it is not a whole number
+    between MAX_BARS_MIN and MAX_BARS_MAX. bool is refused even though it is
+    an int subclass: `max_bars: true` is a typo, not 1."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str) and re.fullmatch(r"\s*\d+\s*", raw):
+        value = int(raw)
+    else:
+        return None
+    if value < MAX_BARS_MIN or value > MAX_BARS_MAX:
+        return None
+    return value
+
+
+def max_bars_setting(global_raw, terminal_entry):
+    """This terminal's max_bars as (value, warnings). value is None when
+    neither the terminal nor the top level sets a valid one, and then the
+    terminal keeps MT5's own default. A terminal's own value wins over the top
+    level; an invalid one is reported and falls back to the top level, and an
+    invalid top level falls back to unset, so a typo never stops a boot.
+    Same rule as mt5api.config.max_bars_setting, which this script cannot
+    import when it runs on the host."""
+    warnings = []
+    candidates = []
+    if isinstance(terminal_entry, dict) and terminal_entry.get(MAX_BARS_KEY) is not None:
+        candidates.append(("terminal " + MAX_BARS_KEY, terminal_entry.get(MAX_BARS_KEY)))
+    if global_raw is not None:
+        candidates.append((MAX_BARS_KEY, global_raw))
+    for label, raw in candidates:
+        value = _max_bars_value(raw)
+        if value is not None:
+            return value, warnings
+        warnings.append(
+            f"{label}={raw!r} is not a whole number from {MAX_BARS_MIN} to "
+            f"{MAX_BARS_MAX}; ignored"
+        )
+    return None, warnings
+
+
 #: Compose profiles of the optional signal copier services (docker-compose.yml.j2).
 SIGNALS_PROFILE = "signals"
 TELEGRAM_PROFILE = "telegram"
@@ -617,6 +669,17 @@ def main():
                 term_override = t.get("chartctl")
                 term_suffix = t.get("symbol_suffix") or ""
                 break
+        # "Max bars in chart" also bounds how much history the terminal keeps
+        # per symbol and timeframe. MT5 stores it in Config/common.ini, which
+        # start.bat deletes on every boot, so a value set in the terminal's
+        # Options dialog is lost at the next reboot; it is written here on
+        # every boot instead. Unset keeps MT5's own default.
+        max_bars, max_bars_warnings = max_bars_setting(cfg.get(MAX_BARS_KEY), term_entry)
+        for warning in max_bars_warnings:
+            print(f"WARN: {batch_safe(warning)}", file=sys.stderr)
+        if max_bars is not None:
+            ini += f"[Charts]\nMaxBars={max_bars}\n"
+
         if mode == "live" and chartctl_on and term_override is not False:
             ini += "[StartUp]\n"
             ini += "Expert=Advisors\\MT5ChartLoader\n"

@@ -6,6 +6,19 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.39.0]: 2026-12-06
+
+### Added
+
+- **`max_bars` in `config.yaml` sets each terminal's "Max bars in chart", and with it how much history the terminal keeps.** MetaTrader's default of 100000 bars per symbol and timeframe stops M15 history at about 3 years, and date windows older than that return nothing. A value set in the terminal's Options dialog was lost at the next reboot, because `start.bat` deletes `Config/common.ini` on every boot. Now a top-level `max_bars` (a whole number from 5000, the dialog's minimum, to 2147483647, the largest `int` `TERMINAL_MAXBARS` can hold), or a terminal entry's own `max_bars`, is written into that terminal's `mt5start.ini` as `[Charts]` `MaxBars=<n>` on every boot, and `GET /terminal` reports it as `maxbars`. Unset writes nothing and keeps MetaTrader's default. An invalid value is ignored with a `WARN:` line in `start.log` and never stops the boot; an invalid terminal value falls back to the top-level one. See [docs/installation-and-configuration.md](docs/installation-and-configuration.md#configconfigyaml) and [docs/market-data.md](docs/market-data.md).
+- **The plugin manifests move to 4.39.0.** The Codex manifest and the OpenClaw plugin carry the new version.
+
+### Fixed
+
+- **A rates or ticks `from` + `to` window no longer returns data outside the window.** MetaTrader's range call answered a window entirely before a symbol's first stored bar (a 2018 window on M15 history that starts in 2022) with that first bar instead of nothing. `GET /symbols/<symbol>/rates`, `POST /symbols/<symbol>/rates/ta` and `GET /symbols/<symbol>/ticks` now keep only bars and ticks whose real-UTC time is within `[from, to]`, inclusive, and answer `[]` with 200 when none are. See [docs/market-data.md](docs/market-data.md).
+- **A rates `count` at or past the terminal's `maxbars` is a 400 instead of a silent `[]`.** MetaTrader returns nothing, not fewer bars, when a request reaches `maxbars`: `count=-99999` returned bars and `count=-100000` returned an empty list on a terminal with the default 100000. `GET /symbols/<symbol>/rates` and `POST /symbols/<symbol>/rates/ta` now refuse `|count| >= maxbars` with 400, naming the limit in `error` and carrying `maxbars` and `max_count` (`maxbars - 1`) in the body. I chose the 400 over quietly clamping `count`: a clamped answer looks like the full history the caller asked for, while the 400 says the request reached past what the terminal holds and points at chunking or at `max_bars`. See [docs/market-data.md](docs/market-data.md).
+- **Per-terminal settings in `mt5start.ini` now apply to every instance and mode.** `start.bat` called `config_helper.py write_ini` without the terminal's instance and mode, so a terminal with an `instance` other than `default` was matched as `default` (its own `chartctl: false` and, now, `max_bars` were not seen) and a `mode: backtest` terminal was written as live. It now passes both. See [docs/installation-and-configuration.md](docs/installation-and-configuration.md#configconfigyaml).
+
 ## [v4.38.0]: 2026-12-06
 
 ### Added

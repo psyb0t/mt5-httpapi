@@ -191,3 +191,159 @@ def test_a_backward_tick_read_reaches_across_a_weekend_close():
         symbols_handler.TICKS_BACKWARD_MAX_ATTEMPTS - 1
     )
     assert widest > 48 * 3600
+
+
+# --- Range windows ------------------------------------------------------------
+# copy_rates_range does not keep to its window on a real terminal: asked for a
+# window entirely before the symbol's first stored bar, it answered with that
+# first bar, years later. The SDK stub below returns such a bar.
+
+WINDOW_FROM = 1_500_000_000
+WINDOW_TO = WINDOW_FROM + 86_400
+LATER = WINDOW_TO + 4 * 365 * 86_400
+
+
+def _bar_at(utc, offset=0):
+    return (utc + offset, 1.1, 1.2, 1.0, 1.15, 100, 1, 1000)
+
+
+def _tick_at(utc, offset=0):
+    return (utc + offset, 1.1, 1.1002, 0.0, 1, (utc + offset) * 1000, 6, 0.01)
+
+
+@pytest.mark.parametrize("offset", [0, BROKER_OFFSET])
+def test_a_rates_range_drops_bars_the_terminal_returns_outside_the_window(
+    api_client, market, monkeypatch, offset
+):
+    monkeypatch.setattr("mt5api.broker_clock._offset", offset)
+    market.set("copy_rates_range", [
+        _bar_at(WINDOW_FROM - 60, offset),
+        _bar_at(WINDOW_FROM, offset),
+        _bar_at(WINDOW_TO, offset),
+        _bar_at(LATER, offset),
+    ])
+
+    resp = api_client.get(
+        f"/symbols/{SYMBOL}/rates?timeframe=M15&from={WINDOW_FROM}&to={WINDOW_TO}"
+    )
+
+    assert resp.status_code == 200
+    assert [b["time"] for b in resp.get_json()] == [WINDOW_FROM, WINDOW_TO]
+
+
+def test_a_rates_range_before_the_first_bar_is_an_empty_list(api_client, market):
+    market.set("copy_rates_range", [_bar_at(LATER)])
+
+    resp = api_client.get(
+        f"/symbols/{SYMBOL}/rates?timeframe=M15&from={WINDOW_FROM}&to={WINDOW_TO}"
+    )
+
+    assert resp.status_code == 200
+    assert resp.get_json() == []
+
+
+def test_rates_ta_on_a_range_before_the_first_bar_sends_nothing_to_wickworks(
+    api_client, market, monkeypatch
+):
+    market.set("copy_rates_range", [_bar_at(LATER)])
+    sent = []
+    monkeypatch.setattr(symbols_handler, "_call_wickworks", lambda p: sent.append(p))
+
+    resp = api_client.post(
+        f"/symbols/{SYMBOL}/rates/ta?timeframe=M15&from={WINDOW_FROM}&to={WINDOW_TO}",
+        json={"indicators": {"rsi": True}},
+    )
+
+    assert resp.status_code == 200
+    assert resp.get_json()["bars"] == []
+    assert sent == []
+
+
+@pytest.mark.parametrize("offset", [0, BROKER_OFFSET])
+def test_a_ticks_range_drops_ticks_the_terminal_returns_outside_the_window(
+    api_client, market, monkeypatch, offset
+):
+    monkeypatch.setattr("mt5api.broker_clock._offset", offset)
+    market.set("copy_ticks_range", [
+        _tick_at(WINDOW_FROM - 1, offset),
+        _tick_at(WINDOW_FROM, offset),
+        _tick_at(WINDOW_TO, offset),
+        _tick_at(LATER, offset),
+    ])
+
+    resp = api_client.get(f"/symbols/{SYMBOL}/ticks?from={WINDOW_FROM}&to={WINDOW_TO}")
+
+    assert resp.status_code == 200
+    assert [t["time"] for t in resp.get_json()] == [WINDOW_FROM, WINDOW_TO]
+
+
+def test_a_ticks_range_before_the_first_tick_is_an_empty_list(api_client, market):
+    market.set("copy_ticks_range", [_tick_at(LATER)])
+
+    resp = api_client.get(f"/symbols/{SYMBOL}/ticks?from={WINDOW_FROM}&to={WINDOW_TO}")
+
+    assert resp.status_code == 200
+    assert resp.get_json() == []
+
+
+# --- count against the terminal's maxbars --------------------------------------
+# MetaTrader answers nothing, not fewer bars, once a request reaches
+# terminal_info().maxbars: count=-99999 worked and count=-100000 came back empty.
+
+TEST_MAXBARS = 100_000
+
+
+class _TerminalInfo:
+    maxbars = TEST_MAXBARS
+
+
+@pytest.mark.parametrize("count", [str(TEST_MAXBARS), str(-TEST_MAXBARS), "-250000"])
+@pytest.mark.parametrize("anchor", [{}, {"from": "1700000000"}])
+def test_a_count_at_or_past_maxbars_is_a_400_naming_the_limit(
+    api_client, market, count, anchor
+):
+    market.set("terminal_info", _TerminalInfo())
+
+    resp = api_client.get(
+        f"/symbols/{SYMBOL}/rates", query_string={"timeframe": "M15", "count": count, **anchor}
+    )
+
+    assert resp.status_code == 400
+    body = resp.get_json()
+    assert body["maxbars"] == TEST_MAXBARS
+    assert body["max_count"] == TEST_MAXBARS - 1
+    assert str(TEST_MAXBARS) in body["error"]
+    assert "max_bars" in body["error"]
+    assert [c for c in market.calls if c["fn"].startswith("copy_")] == []
+
+
+def test_rates_ta_with_a_count_past_maxbars_is_a_400(api_client, market):
+    market.set("terminal_info", _TerminalInfo())
+
+    resp = api_client.post(
+        f"/symbols/{SYMBOL}/rates/ta?timeframe=M15&count=-{TEST_MAXBARS}",
+        json={"indicators": {"rsi": True}},
+    )
+
+    assert resp.status_code == 400
+    assert resp.get_json()["maxbars"] == TEST_MAXBARS
+
+
+def test_a_count_just_below_maxbars_still_reaches_the_terminal(api_client, market):
+    market.set("terminal_info", _TerminalInfo())
+    market.set("copy_rates_from_pos", _bars(3))
+
+    resp = api_client.get(f"/symbols/{SYMBOL}/rates?timeframe=M15&count=-{TEST_MAXBARS - 1}")
+
+    assert resp.status_code == 200
+    assert market.calls_to("copy_rates_from_pos")[0]["args"][3] == TEST_MAXBARS - 1
+
+
+def test_without_a_maxbars_from_the_terminal_the_count_is_not_checked(api_client, market):
+    market.set("terminal_info", None)
+    market.set("copy_rates_from_pos", _bars(3))
+
+    resp = api_client.get(f"/symbols/{SYMBOL}/rates?timeframe=M15&count=-{TEST_MAXBARS}")
+
+    assert resp.status_code == 200
+    assert market.calls_to("copy_rates_from_pos")[0]["args"][3] == TEST_MAXBARS

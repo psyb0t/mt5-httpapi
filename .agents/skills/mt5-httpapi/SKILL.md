@@ -166,11 +166,11 @@ Timeframes: `M1` `M2` `M3` `M4` `M5` `M6` `M10` `M12` `M15` `M20` `M30` `H1` `H2
 
 Rates/ticks query model, two modes, mutually exclusive:
 - **Anchor + signed `count`:** `count=N` = N forward from `from`, `count=-N` = `\|N\|` ending at `from`, `count=0` = empty. Omit `from` to anchor at now: the latest `\|N\|` bars or ticks up to now, whatever the sign of `count`. A `count` that is not an integer is a 400.
-- **Range (`from` + `to`):** all bars/ticks in the window, no count cap beyond `terminal_info().maxbars`. `to` requires `from` and rejects `count` (returns 400).
+- **Range (`from` + `to`):** only the bars/ticks inside the window (inclusive), `[]` when it is older than the terminal's history, no count cap beyond `terminal_info().maxbars`. `to` requires `from` and rejects `count` (returns 400).
 
 `from` and `to` accept three formats (all real UTC): unix seconds (`1700000000`), full datetime `YYYY_MM_DD_HH_MM_SS` (`2024_01_15_14_30_00`), or date-only `YYYY_MM_DD` (midnight UTC).
 
-Capped at `terminal_info().maxbars` rows per request (default 100k, see `GET /terminal`). Symbols auto-select into MarketWatch on first access. Responses are gzipped if the client requests it (`curl --compressed`).
+Capped at `terminal_info().maxbars` rows per request (default 100k, see `GET /terminal`): a rates `count` with `\|count\|` at or above `maxbars` is a 400 whose body gives `maxbars` and `max_count`; read older bars in chunks. `maxbars` also limits how far back history goes; the operator raises it with `max_bars` in `config.yaml`. Symbols auto-select into MarketWatch on first access. Responses are gzipped if the client requests it (`curl --compressed`).
 
 Tick `flags` param: `ALL` (default), `INFO` (bid/ask only, ~10× smaller), `TRADE` (trades only).
 

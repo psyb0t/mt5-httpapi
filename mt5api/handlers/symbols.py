@@ -9,6 +9,8 @@ import MetaTrader5 as mt5
 
 from mt5api import symbol_cache
 from mt5api.config import (
+    MAX_BARS,
+    MAX_BARS_KEY,
     MODE,
     SYMBOL_IMPORT_MAX_BODY_BYTES,
     SYMBOL_IMPORT_MAX_SYMBOL_LENGTH,
@@ -110,6 +112,52 @@ def _parse_count(count_arg):
         return int(count_arg), None
     except ValueError:
         return None, _BAD_COUNT
+
+
+def _in_window(rows, from_utc, to_utc):
+    """The SDK rows (bars or ticks) whose real-UTC time is within
+    [from_utc, to_utc], inclusive.
+
+    copy_rates_range does not keep to its window: asked for a window entirely
+    before a symbol's first stored bar, a live terminal answered with the
+    first bar it had, years after the window. Filtering here makes a range
+    answer exactly what was asked for, and [] when nothing falls inside.
+    """
+    if rows is None:
+        return []
+    return [r for r in rows if from_utc <= broker_to_utc_seconds(r[0]) <= to_utc]
+
+
+def _count_over_maxbars(abs_count):
+    """The terminal's maxbars when abs_count bars is more than it serves, else
+    None.
+
+    MetaTrader answers nothing at all, not a shorter list, when a request
+    reaches the terminal's "Max bars in chart" (terminal_info().maxbars): on
+    a terminal with maxbars 100000, count=-99999 returned bars and
+    count=-100000 returned none. So the largest count that works is
+    maxbars - 1. A terminal_info() without a usable maxbars skips the check
+    and leaves the answer to MetaTrader, as before.
+    """
+    maxbars = getattr(m(mt5.terminal_info), "maxbars", None)
+    if isinstance(maxbars, bool) or not isinstance(maxbars, int) or maxbars < 1:
+        return None
+    return maxbars if abs_count >= maxbars else None
+
+
+def _count_over_maxbars_error(count, maxbars):
+    configured = "unset" if MAX_BARS is None else str(MAX_BARS)
+    return jsonify({
+        "error": (
+            f"'count' {count} asks for more bars than this terminal serves in "
+            f"one request: |count| must be below its maxbars {maxbars}, so at "
+            f"most {maxbars - 1}. Read older bars in chunks with 'from' and "
+            f"'to', or raise {MAX_BARS_KEY} in config.yaml (currently "
+            f"{configured}) and restart the terminal."
+        ),
+        "maxbars": maxbars,
+        "max_count": maxbars - 1,
+    }), 400
 
 
 def _now_utc_seconds():
@@ -344,7 +392,7 @@ def _fetch_rates(symbol):
         df = utc_seconds_to_broker_dt(from_utc)
         dt = utc_seconds_to_broker_dt(to_utc)
         rates = m(mt5.copy_rates_range, symbol, timeframe, df, dt)
-        return (list(rates) if rates is not None else []), tf_str, None
+        return _in_window(rates, from_utc, to_utc), tf_str, None
 
     count, count_err = _parse_count(count_arg)
     if count_err is not None:
@@ -353,6 +401,7 @@ def _fetch_rates(symbol):
         return [], tf_str, None
     abs_count = abs(count)
 
+    anchor_utc = None
     if date_from:
         anchor_utc = _parse_anchor(date_from)
         if anchor_utc is None:
@@ -360,6 +409,12 @@ def _fetch_rates(symbol):
                 jsonify({"error": "'from' must be unix seconds or YYYY_MM_DD[_HH_MM_SS]"}),
                 400,
             )
+
+    maxbars = _count_over_maxbars(abs_count)
+    if maxbars is not None:
+        return None, "", _count_over_maxbars_error(count, maxbars)
+
+    if anchor_utc is not None:
         df = utc_seconds_to_broker_dt(anchor_utc)
         if count > 0:
             # Forward from anchor (inclusive): MT5's copy_rates_from goes
@@ -556,8 +611,8 @@ def get_ticks(symbol):
             return jsonify({"error": _BAD_RANGE_ANCHOR}), 400
         df = utc_seconds_to_broker_dt(from_utc)
         dt = utc_seconds_to_broker_dt(to_utc)
-        ticks = m(mt5.copy_ticks_range, symbol, df, dt, flags)
-        if ticks is None or len(ticks) == 0:
+        ticks = _in_window(m(mt5.copy_ticks_range, symbol, df, dt, flags), from_utc, to_utc)
+        if not ticks:
             return jsonify([])
         return jsonify([{
             "time": broker_to_utc_seconds(t[0]),

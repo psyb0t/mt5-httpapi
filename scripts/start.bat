@@ -456,7 +456,7 @@ if not exist "!LT_DIR!\terminal64.exe" (
 del "!LT_DIR!\Config\settings.ini" 2>nul
 del "!LT_DIR!\Config\common.ini" 2>nul
 
-call :write_ini "!LT_DIR!" "!LT_BROKER!" "!LT_ACCOUNT!"
+call :write_ini "!LT_DIR!" "!LT_BROKER!" "!LT_ACCOUNT!" "!LT_INSTANCE!" "!LT_MODE!"
 
 rem Save journal log size before launch so we only check NEW content
 for /f "delims=" %%D in ('python -c "from datetime import date;print(date.today().strftime('%%Y%%m%%d'))"') do set "LT_LOGDATE=%%D"
@@ -519,8 +519,10 @@ exit /b 0
 set "WI_DIR=%~1"
 set "WI_BROKER=%~2"
 set "WI_ACCOUNT=%~3"
+set "WI_INSTANCE=%~4"
+set "WI_MODE=%~5"
 set "WI_CFG=!WI_DIR!\mt5start.ini"
-"%PYDIR%\python.exe" "%SCRIPTS%\config_helper.py" write_ini "!WI_BROKER!" "!WI_ACCOUNT!" "!WI_CFG!" >> "%START_LOG%" 2>&1
+"%PYDIR%\python.exe" "%SCRIPTS%\config_helper.py" write_ini "!WI_BROKER!" "!WI_ACCOUNT!" "!WI_CFG!" "!WI_INSTANCE!" "!WI_MODE!" >> "%START_LOG%" 2>&1
 if errorlevel 1 (
     call :log "%START_LOG%" "WARNING: Could not write ini for !WI_BROKER!/!WI_ACCOUNT!, using defaults"
     echo [Common]> "!WI_CFG!"

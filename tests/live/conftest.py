@@ -22,6 +22,8 @@ Optional:
                           https://example.com/)
     MT5_LIVE_COMPILE_WORK_DEPTH, MT5_LIVE_COMPILE_INCLUDE_DEPTH
                           see test_compile_reach.py
+    MT5_LIVE_MAX_BARS     the max_bars config.yaml sets for the target terminal;
+                          test_history_depth.py checks GET /terminal reports it
 
 The Chart Deployments and file API tests skip unless the target serves them.
 
