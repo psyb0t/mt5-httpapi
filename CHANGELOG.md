@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **`GET /backtest/{job_id}/tail` shows a job only its own Strategy Tester lines.** `tester_log` was the last N lines of the terminal's tester day log, which every job on that terminal shares, so a run's first polls showed the end of the previous job: another user's EA name, symbol and results. The worker now notes the log's file and size before the launch (`tester_log_start`) and as the job lets go of the terminal (`tester_log_end`, inside the run lock so the next job cannot have started; noted again after MT5's replacement terminal when it relaunched itself), and `/tail` reads only the bytes in between, still bounded to the last 256 KB. A run across midnight gets the new day's log from its start; a log the rotation emptied mid-run is read from 0, and one emptied after the job answers nothing. A job without the start mark answers an empty `tester_log`. The marks stay off the public job payload. See [docs/backtesting.md](docs/backtesting.md#get-backtestjob_idtail).
+
 ## [v4.39.1]: 2026-12-06
 
 ### Fixed

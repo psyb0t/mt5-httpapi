@@ -510,6 +510,16 @@ Return the live diagnostic guts for queued, running, or finished jobs as JSON.
 selected journal filenames (`terminal_log_file`, `tester_log_file`), and
 `run_log`, which is always the last 50 lines of `run.log` whatever `lines` says.
 
+`tester_log` holds only this job's part of the Strategy Tester log
+(`Tester\logs\<YYYYMMDD>.log`, which every job on the terminal shares that
+day): the lines written after the log's size noted just before the job's
+launch and, once the job is over, before its size noted as the job let go of
+the terminal (after MT5's replacement terminal when it relaunched itself). A
+run across midnight also gets the new day's log from its start. A job that
+never launched (queued, or one started before this rule) answers an empty
+`tester_log` and a null `tester_log_file`. `terminal_log` is still the plain
+tail of the terminal's shared day journal.
+
 ### `POST /backtest/{job_id}/cancel`
 
 Stop a job and mark it `cancelled`. Safe to repeat.

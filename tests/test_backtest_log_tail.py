@@ -192,3 +192,194 @@ def test_tail_dir_log_empty_dir(tmp_path):
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
     assert handler._tail_dir_log(str(log_dir), 20) == (None, "")
+
+
+# ── testerLog on /tail: only this job's part of the shared tester log ───
+#
+# <TERMINAL_DIR>/Tester/logs/<YYYYMMDD>.log is the terminal's day log, shared
+# by every job the terminal runs that day. Its plain tail opened a run with the
+# previous job's lines (another user's expert, symbol and results), so /tail
+# reads from where the log stood at this job's launch, and, once the job is
+# over, up to where it stood when the job let go of the terminal.
+
+import flask  # noqa: E402
+
+from mt5api.backtest import jobs  # noqa: E402
+
+PREVIOUS_JOB = (
+    "KP\t0\t10:00:00.000\tTester\tExperts\\Uploaded\\OtherUsersEA.ex5 on GBPJPY,H1\n"
+    "KP\t0\t10:05:00.000\tTester\tfinal balance 12345.67 USD\n"
+)
+THIS_JOB = (
+    "KP\t0\t10:06:00.000\tTester\tExperts\\Uploaded\\MyEA.ex5 on EURUSD,M15\n"
+    "KP\t0\t10:07:00.000\tTester\tfinal balance 10500.00 USD\n"
+)
+NEXT_JOB = "KP\t0\t10:08:00.000\tTester\tExperts\\Uploaded\\NextUsersEA.ex5 on XAUUSD,H4\n"
+
+
+def _append_utf16(path, text):
+    # MT5 writes its logs as UTF-16-LE with a BOM; appends carry no BOM.
+    exists = os.path.exists(path)
+    with open(path, "ab") as handle:
+        if not exists:
+            handle.write(b"\xff\xfe")
+        handle.write(text.encode("utf-16-le"))
+
+
+@pytest.fixture
+def tester_job(monkeypatch, tmp_path):
+    """A terminal with a Tester/logs dir and one job whose state lives in a
+    dict (load_job/update_job patched), as the real job file would hold it."""
+    terminal_dir = tmp_path / "terminal"
+    tester_logs = terminal_dir / "Tester" / "logs"
+    tester_logs.mkdir(parents=True)
+    (terminal_dir / "logs").mkdir()
+    monkeypatch.setattr(handler, "TERMINAL_DIR", str(terminal_dir))
+    state = {"jobId": "job1", "status": "running", "logPath": None}
+    monkeypatch.setattr(jobs, "load_job", lambda job_id: dict(state) if job_id == "job1" else None)
+
+    def update_job(job_id, **changes):
+        state.update(changes)
+        return dict(state)
+
+    monkeypatch.setattr(jobs, "update_job", update_job)
+    return tester_logs, state
+
+
+def _tester_tail(lines=200):
+    app = flask.Flask(__name__)
+    with app.test_request_context(f"/backtest/job1/tail?lines={lines}"):
+        response = handler.get_tail("job1")
+        return response.get_json()
+
+
+def test_tail_tester_log_holds_only_this_jobs_lines(tester_job):
+    tester_logs, _ = tester_job
+    day_log = tester_logs / "20261208.log"
+    _append_utf16(day_log, PREVIOUS_JOB)
+
+    handler._record_tester_log_start("job1")
+    _append_utf16(day_log, THIS_JOB)
+
+    body = _tester_tail()
+
+    assert body["testerLog"].splitlines() == [ln.strip() for ln in THIS_JOB.splitlines()]
+    assert "OtherUsersEA" not in body["testerLog"]
+    assert "12345.67" not in body["testerLog"]
+    assert body["testerLogFile"] == "20261208.log"
+
+
+def test_tail_tester_log_of_a_finished_job_leaves_out_the_next_job(tester_job):
+    tester_logs, state = tester_job
+    day_log = tester_logs / "20261208.log"
+    _append_utf16(day_log, PREVIOUS_JOB)
+    handler._record_tester_log_start("job1")
+    _append_utf16(day_log, THIS_JOB)
+    # The job lets go of the terminal, its final state is written, and the
+    # next job on the terminal starts writing to the same day log.
+    handler._note_tester_log_end("job1")
+    state.update(status="completed")
+    _append_utf16(day_log, NEXT_JOB)
+
+    tester_log = _tester_tail()["testerLog"]
+
+    assert "MyEA" in tester_log
+    assert "NextUsersEA" not in tester_log
+    assert "OtherUsersEA" not in tester_log
+
+
+def test_tail_tester_log_across_midnight_reads_both_days(tester_job):
+    tester_logs, _ = tester_job
+    _append_utf16(tester_logs / "20261208.log", PREVIOUS_JOB)
+    handler._record_tester_log_start("job1")
+    _append_utf16(tester_logs / "20261208.log", "KP\t0\t23:59:00.000\tTester\tbefore midnight\n")
+    _append_utf16(tester_logs / "20261209.log", "KP\t0\t00:01:00.000\tTester\tafter midnight\n")
+
+    body = _tester_tail()
+
+    assert [ln.split("\t")[-1] for ln in body["testerLog"].splitlines()] == [
+        "before midnight", "after midnight",
+    ]
+    assert body["testerLogFile"] == "20261209.log"
+
+
+def test_tail_tester_log_with_no_log_at_launch_reads_the_new_log(tester_job):
+    tester_logs, _ = tester_job
+    handler._record_tester_log_start("job1")
+    _append_utf16(tester_logs / "20261208.log", THIS_JOB)
+
+    assert "MyEA" in _tester_tail()["testerLog"]
+
+
+def test_tail_tester_log_is_empty_for_a_job_that_never_launched(tester_job):
+    tester_logs, _ = tester_job
+    _append_utf16(tester_logs / "20261208.log", PREVIOUS_JOB)
+
+    body = _tester_tail()
+
+    assert body["testerLog"] == ""
+    assert body["testerLogFile"] is None
+
+
+def test_tail_tester_log_after_rotation_emptied_the_log_mid_run(tester_job):
+    tester_logs, _ = tester_job
+    day_log = tester_logs / "20261208.log"
+    _append_utf16(day_log, PREVIOUS_JOB * 20)
+    handler._record_tester_log_start("job1")
+    # The rotation truncates an oversize log in place; the run keeps writing.
+    with open(day_log, "r+b") as handle:
+        handle.truncate(0)
+    _append_utf16(day_log, THIS_JOB)
+
+    tester_log = _tester_tail()["testerLog"]
+
+    assert "MyEA" in tester_log
+    assert "OtherUsersEA" not in tester_log
+
+
+def test_tail_tester_log_of_a_finished_job_whose_log_was_emptied_is_empty(tester_job):
+    tester_logs, state = tester_job
+    day_log = tester_logs / "20261208.log"
+    _append_utf16(day_log, PREVIOUS_JOB)
+    handler._record_tester_log_start("job1")
+    _append_utf16(day_log, THIS_JOB)
+    handler._note_tester_log_end("job1")
+    state.update(status="completed")
+    # Rotated after the job: whatever is there now was written later.
+    with open(day_log, "r+b") as handle:
+        handle.truncate(0)
+    _append_utf16(day_log, NEXT_JOB)
+
+    assert _tester_tail()["testerLog"] == ""
+
+
+def test_tail_tester_log_read_stays_bounded(tester_job, monkeypatch):
+    tester_logs, _ = tester_job
+    day_log = tester_logs / "20261208.log"
+    _append_utf16(day_log, PREVIOUS_JOB)
+    handler._record_tester_log_start("job1")
+    _append_utf16(day_log, "".join(f"tick {i:08d}\n" for i in range(300_000)))  # ~8 MB
+    reads = []
+    real_read = handler._read_tail_text
+
+    def spy(path, max_bytes=handler.TAIL_MAX_BYTES, start=0, end=None):
+        reads.append(max_bytes)
+        return real_read(path, max_bytes=max_bytes, start=start, end=end)
+
+    monkeypatch.setattr(handler, "_read_tail_text", spy)
+
+    tester_log = _tester_tail(lines=10)["testerLog"]
+
+    assert tester_log.splitlines() == [f"tick {i:08d}" for i in range(299_990, 300_000)]
+    assert reads == [handler.TAIL_MAX_BYTES]
+
+
+def test_read_tail_text_range_starts_at_start(tmp_path):
+    path = tmp_path / "t.log"
+    _append_utf16(path, "old line\n")
+    start = os.path.getsize(path)
+    _append_utf16(path, "new line\n")
+    end = os.path.getsize(path)
+    _append_utf16(path, "later line\n")
+
+    assert handler._read_tail_text(str(path), start=start, end=end) == "new line\n"

@@ -530,3 +530,92 @@ def test_in_terminal_dir_still_matches_the_configured_path_when_resolving_fails(
 
     assert handler._in_terminal_dir(os.path.join(terminal_dir, "terminal64.exe"))
     assert not handler._in_terminal_dir(str(tmp_path / "elsewhere" / "terminal64.exe"))
+
+
+# ── /tail testerLog: only the job's own part of the shared tester log ──
+
+
+def _tester_line(text):
+    return f"KP\t0\t10:00:00.000\tTester\t{text}\r\n".encode("utf-16-le")
+
+
+def _queue_with_tester_log(client):
+    c, _ = client
+    tester_logs = os.path.join(handler.TERMINAL_DIR, "Tester", "logs")
+    os.makedirs(tester_logs)
+    day_log = os.path.join(tester_logs, "20261208.log")
+    with open(day_log, "wb") as handle:
+        handle.write(b"\xff\xfe" + _tester_line("OtherUsersEA on GBPJPY: final balance 12345.67"))
+    resp = c.post("/backtest", data=_multipart(), content_type="multipart/form-data")
+    assert resp.status_code == 202, resp.get_data(as_text=True)
+    return c, resp.get_json()["jobId"], day_log
+
+
+def _append(path, text):
+    with open(path, "ab") as handle:
+        handle.write(_tester_line(text))
+
+
+def _write_report(job):
+    os.makedirs(os.path.dirname(job["reportPath"]), exist_ok=True)
+    with open(job["reportPath"], "w", encoding="utf-8") as handle:
+        handle.write("<html>ok</html>")
+
+
+def test_tail_tester_log_of_a_run_holds_only_that_runs_lines(client):
+    """Through the worker: the marks are taken at launch and as the job lets
+    go of the terminal, and /tail answers only the lines in between."""
+    c, job_id, day_log = _queue_with_tester_log(client)
+
+    def _fake_run(*args, **kwargs):
+        _append(day_log, "MyEA on EURUSD: test passed")
+        _write_report(jobs.load_job(job_id))
+        return SimpleNamespace(returncode=0)
+
+    with patch.object(handler.subprocess, "run", side_effect=_fake_run):
+        handler._execute_job(job_id)
+    # The next job on this terminal writes to the same day log.
+    _append(day_log, "NextUsersEA on XAUUSD started")
+
+    body = c.get(f"/backtest/{job_id}/tail").get_json()
+
+    assert body["tester_log"].splitlines() == [
+        "KP\t0\t10:00:00.000\tTester\tMyEA on EURUSD: test passed",
+    ]
+    assert body["tester_log_file"] == "20261208.log"
+    stored = jobs.load_job(job_id)
+    assert stored["tester_log_start"]["file"] == "20261208.log"
+    assert stored["tester_log_end"]["offset"] > stored["tester_log_start"]["offset"]
+    # The marks are internal: never part of the job's public payload.
+    assert "tester_log_start" not in jobs.public_payload(stored)
+
+
+def test_tail_tester_log_keeps_a_self_relaunched_runs_lines(client):
+    """MT5 exits fast and relaunches itself to run the test: the replacement
+    terminal's lines, written after the run lock went, are this job's too."""
+    c, job_id, day_log = _queue_with_tester_log(client)
+    seen_during_wait = {}
+
+    def _fake_run(*args, **kwargs):
+        _append(day_log, "LiveUpdate hand-off")
+        return SimpleNamespace(returncode=0)
+
+    def _fake_relaunch(_job_id, _report_paths, _deadline):
+        _append(day_log, "MyEA on EURUSD: replacement run passed")
+        # While the replacement runs, /tail reads on to the log's end.
+        seen_during_wait["tail"] = c.get(f"/backtest/{job_id}/tail").get_json()["tester_log"]
+        _write_report(jobs.load_job(job_id))
+        return True
+
+    with patch.object(handler.subprocess, "run", side_effect=_fake_run), patch.object(
+        handler, "_await_self_relaunch", side_effect=_fake_relaunch
+    ):
+        handler._execute_job(job_id)
+    _append(day_log, "NextUsersEA on XAUUSD started")
+
+    tester_log = c.get(f"/backtest/{job_id}/tail").get_json()["tester_log"]
+
+    assert "replacement run passed" in seen_during_wait["tail"]
+    assert [ln.split("\t")[-1] for ln in tester_log.splitlines()] == [
+        "LiveUpdate hand-off", "MyEA on EURUSD: replacement run passed",
+    ]
