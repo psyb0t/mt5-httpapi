@@ -386,6 +386,11 @@ pile up, each holding about 48 GDI and 36 USER objects, until the Windows
 session runs out (65,536 GDI objects) and every terminal launch fails with
 exit 10053 or 10012 ("not enough handles to start the platform").
 
+A launch that exits cleanly within 60 s with no report usually means MT5
+handed the run to a replacement terminal after an update. The job then waits
+for that terminal to finish and keeps the terminal to itself until it does, so
+no queued job starts beside it.
+
 ### `GET /backtest/{job_id}`
 
 Status payload. `status` ∈ `queued` `running` `completed` `failed` `cancelled`. When

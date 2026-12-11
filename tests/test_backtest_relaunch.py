@@ -198,6 +198,26 @@ def test_fast_clean_exit_without_report_waits_for_a_relaunch(client, monkeypatch
     assert jobs.load_job(job_id)["status"] == "failed"
 
 
+def test_the_self_relaunch_wait_keeps_the_terminal_from_the_next_job(client, monkeypatch):
+    """MT5's replacement terminal is this job's run. While the worker waits for
+    it, the job must still hold RUN_LOCK, or the next queued job launches a
+    second terminal on the same directory beside it."""
+    job_id = _submit(client)
+    _run_with_exit_after(monkeypatch, 3)
+    held = []
+
+    def _wait(jid, _reports, _deadline):
+        held.append((handler.RUN_LOCK.locked(), handler._LOCK_HOLDER["job_id"]))
+        return False
+
+    monkeypatch.setattr(handler, "_await_self_relaunch", _wait)
+
+    handler._execute_job(job_id)
+
+    assert held == [(True, job_id)]
+    assert not handler.RUN_LOCK.locked()
+
+
 def test_mode3_symbols_xml_counts_as_the_report_and_skips_the_wait(tmp_path):
     """Mode-3 optimizations write `<base>.symbols.xml` rather than the .htm the
     INI asks for. Judging only the .htm would make every finished mode-3 run

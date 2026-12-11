@@ -461,12 +461,21 @@ def test_a_cancel_during_the_self_relaunch_wait_stops_mt5s_replacement(client, m
         return False
 
     monkeypatch.setattr(handler, "_await_self_relaunch", _cancelled_while_waiting)
+    settled = []
+
+    def _settle(jid, watch_seconds=0):
+        settled.append((jid, watch_seconds, handler._LOCK_HOLDER["job_id"]))
+
+    monkeypatch.setattr(handler, "_settle_after_cancel", _settle)
     stopped = []
     monkeypatch.setattr(handler, "_stop_after_lock_released", stopped.append)
 
     handler._execute_job(job_id)
 
-    assert stopped == [job_id]
+    # Stopped while the job still holds the terminal, watching for the
+    # replacement MT5 starts after the launched process exits.
+    assert settled == [(job_id, handler.RELAUNCH_GRACE_SECONDS, job_id)]
+    assert stopped == []
     job = jobs.load_job(job_id)
     assert job["status"] == "cancelled"
     assert job["error"] == handler.CANCEL_ERROR

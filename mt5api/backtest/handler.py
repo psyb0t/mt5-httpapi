@@ -903,8 +903,8 @@ def _settle_after_cancel(job_id, watch_seconds=0):
 
 
 def _stop_after_lock_released(job_id):
-    """A cancel noticed after the worker left RUN_LOCK (the self-relaunch wait,
-    the report checks): take the lock back so no other job launches meanwhile,
+    """A cancel noticed after the worker left RUN_LOCK (the report checks):
+    take the lock back so no other job launches meanwhile,
     then stop the run and watch for a replacement terminal. If another job
     already holds the lock, its processes are its own and nothing is killed."""
     if not RUN_LOCK.acquire(timeout=CANCEL_SETTLE_SECONDS):
@@ -1081,6 +1081,28 @@ def _run_job(job_id):
                 except OSError:
                     pass
 
+        # A clean exit with no report, fast enough to be an update restart
+        # rather than a real run, means MT5 probably relaunched itself: wait
+        # for the replacement rather than failing a backtest that is still
+        # going to finish. The wait keeps RUN_LOCK, because the replacement
+        # terminal is this job's run. Without the lock the next queued job
+        # launched a second terminal on the same directory beside it.
+        report_paths = _report_candidates(job)
+        if (
+            result.returncode == 0
+            and time.time() - start_time < RELAUNCH_MAX_EXIT_SECONDS
+            and not _any_report_exists(report_paths)
+        ):
+            # The replacement terminal's lines are this job's run too: /tail
+            # reads on to the log's end while it runs, and the end is noted
+            # when the lock is let go (_tester_log_end_on_exit).
+            _clear_tester_log_end(job_id)
+            _await_self_relaunch(job_id, report_paths, start_time + job["timeoutSeconds"])
+            if _cancel_requested(job_id):
+                # Cancelled while waiting: the replacement terminal is the run.
+                _settle_after_cancel(job_id, watch_seconds=RELAUNCH_GRACE_SECONDS)
+                return
+
     if _cancel_requested(job_id):
         # Cancelled between the terminal's exit and here: nothing left to judge.
         _stop_after_lock_released(job_id)
@@ -1101,22 +1123,6 @@ def _run_job(job_id):
             finishedAt=jobs.now_iso(),
         )
         return
-
-    # A clean exit with no report, fast enough to be an update restart rather
-    # than a real run, means MT5 probably relaunched itself — wait for the
-    # replacement rather than failing a backtest that is still going to finish.
-    report_paths = _report_candidates(job)
-    if duration < RELAUNCH_MAX_EXIT_SECONDS and not _any_report_exists(report_paths):
-        # The replacement terminal's lines are this job's run too: /tail reads
-        # on to the log's end while it runs, and the end is noted after it.
-        _clear_tester_log_end(job_id)
-        _await_self_relaunch(job_id, report_paths, start_time + job["timeoutSeconds"])
-        _note_tester_log_end(job_id)
-        duration = round(time.time() - start_time, 3)
-        if _cancel_requested(job_id):
-            # Cancelled while waiting for MT5's replacement terminal: that one is the run.
-            _stop_after_lock_released(job_id)
-            return
 
     if not os.path.exists(job["reportPath"]) and job.get("optimizationType") == 3:
         # MT5 writes mode-3 optimization output to <base>.symbols.xml.
