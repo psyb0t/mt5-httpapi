@@ -206,15 +206,18 @@ directory holds 1000+ entries, and at most once a day per VM: finished jobs
 (default `30d`) lose their state file and staging dir, so their
 status/report/log URLs return 404 from then on.
 
-The prune runs at most once a day per job folder, which every API on a VM
-shares, and with the default multi-VM `log_dir` every VM shares too. The API
-that creates `.job-prune-lock` in the job folder (an exclusive create) scans it
-and writes `.job-prune-marker` when done; the others skip the prune at once, so
-a VM boot does not start one scan per terminal. The lock names the machine that
-wrote it. A lock this VM wrote before its last boot, or any lock older than an
-hour, is taken to belong to a prune that died, and the next startup takes it
-over. A prune removes the lock when it finishes only if the lock is still its
-own.
+The prune runs at most once a day per job directory. Every API on a VM
+shares that directory, and with the default multi-VM `log_dir` every VM shares
+it too. At startup each API tries to create `.job-prune-lock` there. The one
+that creates it scans the directory and writes `.job-prune-marker` when done.
+The others skip the prune, so a VM boot starts one scan instead of one per
+terminal.
+
+The lock records the machine that wrote it. An API treats a lock as left by a
+prune that died, and takes it over, when the lock is older than an hour or when
+its own VM wrote it before the last boot. A lock another VM wrote less than an
+hour ago stays, because that VM's prune may still be running. A prune that
+finishes deletes the lock only if the lock is still its own.
 
 ### Asset sources
 
@@ -525,12 +528,13 @@ Return the live diagnostic guts for queued, running, or finished jobs as JSON.
 selected journal filenames (`terminal_log_file`, `tester_log_file`), and
 `run_log`, which is always the last 50 lines of `run.log` whatever `lines` says.
 
-`tester_log` holds only this job's part of the Strategy Tester log
-(`Tester\logs\<YYYYMMDD>.log`, which every job on the terminal shares that
-day): the lines written after the log's size noted just before the job's
-launch and, once the job is over, before its size noted as the job let go of
-the terminal (after MT5's replacement terminal when it relaunched itself). A
-run across midnight also gets the new day's log from its start. A job that
+`tester_log` holds only the lines this job wrote to the Strategy Tester log.
+Every job on the terminal writes to the same day log
+(`Tester\logs\<YYYYMMDD>.log`), so the API notes the log's size just before
+the launch and again when the job releases the terminal, and returns only the
+lines in between. When MT5 relaunched itself to run the test, the second note
+comes after the replacement terminal exits. A run across midnight also gets
+the new day's log from its start. A job that
 never launched (queued, or one started before this rule) answers an empty
 `tester_log` and a null `tester_log_file`. `terminal_log` is still the plain
 tail of the terminal's shared day journal.

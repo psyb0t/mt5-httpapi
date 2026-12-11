@@ -183,7 +183,7 @@ def test_a_vm_boot_prunes_the_shared_dir_once_and_peers_return_at_once(
     tmp_jobs_dir, monkeypatch, caplog
 ):
     """When a VM boots, all its APIs reach the startup prune together. Only
-    the one that claims the run may scan the folder; before the claim, every
+    the one that claims the run may scan the directory; before the claim, every
     API scanned it at once and logged 'cannot read' for files its peers had
     just removed (809 lines on one terminal on 1 Dec 2026)."""
     import threading
@@ -248,7 +248,7 @@ def test_prune_takes_over_a_lock_left_by_a_prune_that_died(tmp_jobs_dir, monkeyp
 
 
 def test_prune_takes_over_a_lock_from_before_this_boot(tmp_jobs_dir, monkeypatch):
-    """The job folder lives on the host, so a VM killed mid-prune leaves its
+    """The job directory lives on the host, so a VM killed mid-prune leaves its
     lock behind; the next boot must not wait an hour to prune."""
     monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
     (jid,) = _old_jobs(tmp_jobs_dir, 1)
@@ -262,7 +262,7 @@ def test_prune_takes_over_a_lock_from_before_this_boot(tmp_jobs_dir, monkeypatch
 
 
 def test_prune_leaves_a_live_lock_from_another_vm_alone(tmp_jobs_dir, monkeypatch):
-    """The job folder can be shared by several VMs. A peer VM's prune that is
+    """The job directory can be shared by several VMs. A peer VM's prune that is
     still running predates this VM's boot, but it is not dead: only the age
     rule may retire a lock another machine wrote."""
     monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
@@ -279,7 +279,7 @@ def test_prune_leaves_a_live_lock_from_another_vm_alone(tmp_jobs_dir, monkeypatc
 
 def test_a_prune_whose_lock_was_taken_over_leaves_the_new_lock(tmp_jobs_dir, monkeypatch):
     """When a slow prune's lock is taken over, finishing must not remove the
-    new holder's lock, or a third API could claim the folder mid-scan."""
+    new holder's lock, or a third API could claim the directory mid-scan."""
     monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
     _old_jobs(tmp_jobs_dir, 1)
     lock = tmp_jobs_dir / jobs.PRUNE_LOCK_NAME

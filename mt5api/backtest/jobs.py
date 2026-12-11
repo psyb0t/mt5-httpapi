@@ -72,14 +72,18 @@ PRUNE_MARKER_NAME = ".job-prune-marker"
 # once. A lock from before this OS boot, or older than PRUNE_LOCK_STALE_SECONDS,
 # belongs to a prune that died and is taken over; a running prune refreshes its
 # lock as it goes, so a slow one is never mistaken for a dead one. The boot check
-# matters because the job folder lives on the host and keeps the lock when a VM
+# matters because the job directory lives on the host and keeps the lock when a VM
 # is killed mid-prune, and the prune only runs at API startup. Several VMs can
-# share one job folder (the default multi-VM log directory), so the lock names
+# share one job directory (the default multi-VM log directory), so the lock names
 # the machine that wrote it and the boot check applies only to this machine's
 # locks: another VM's running prune also predates this boot.
 PRUNE_LOCK_NAME = ".job-prune-lock"
 PRUNE_LOCK_STALE_SECONDS = 3600
 PRUNE_LOCK_REFRESH_EVERY = 500
+# A lock holds "<machine> <boot time> <pid> <thread> <time>", well under this
+# many bytes. A lock without all five fields names no machine.
+PRUNE_LOCK_MAX_BYTES = 256
+PRUNE_LOCK_FIELDS = 5
 
 # _remove_job_state does an unbounded shutil.rmtree keyed on jobId read back
 # from a state file inside BACKTEST_JOB_DIR — a directory every backtest API
@@ -476,11 +480,10 @@ def _machine_id() -> str:
 def _lock_machine(lock: str) -> str | None:
     try:
         with open(lock, "r", encoding="ascii", errors="replace") as handle:
-            fields = handle.read(256).split()
+            fields = handle.read(PRUNE_LOCK_MAX_BYTES).split()
     except OSError:
         return None
-    # A lock in the earlier "<pid> <time>" form names no machine.
-    return fields[0] if len(fields) == 5 else None
+    return fields[0] if len(fields) == PRUNE_LOCK_FIELDS else None
 
 
 def _create_lock(lock: str) -> str | None:
@@ -512,7 +515,8 @@ def _create_lock(lock: str) -> str | None:
 def _boot_time_or_zero() -> float:
     try:
         return psutil.boot_time()
-    except Exception:  # noqa: BLE001 - only recorded as a hint
+    except Exception as exc:  # noqa: BLE001 - the boot time in a lock is only a hint
+        log.warning("backtest prune: cannot read the boot time for the lock: %s", exc)
         return 0
 
 
@@ -528,7 +532,7 @@ def _release_prune(lock: str, token: str) -> None:
     # slow prune's lock was taken over, the file now belongs to the new holder.
     try:
         with open(lock, "r", encoding="ascii", errors="replace") as handle:
-            if handle.read(256) != token:
+            if handle.read(PRUNE_LOCK_MAX_BYTES) != token:
                 return
     except FileNotFoundError:
         return
