@@ -253,12 +253,45 @@ def test_prune_takes_over_a_lock_from_before_this_boot(tmp_jobs_dir, monkeypatch
     monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
     (jid,) = _old_jobs(tmp_jobs_dir, 1)
     lock = tmp_jobs_dir / jobs.PRUNE_LOCK_NAME
-    lock.write_text("4242 0")
+    lock.write_text(f"{jobs._machine_id()} 100 4242 1 100")
     before_boot = time.time() - 120
     os.utime(lock, (before_boot, before_boot))
     monkeypatch.setattr(jobs.psutil, "boot_time", lambda: time.time() - 60)
     assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 1
     assert not (tmp_jobs_dir / f"{jid}.json").exists()
+
+
+def test_prune_leaves_a_live_lock_from_another_vm_alone(tmp_jobs_dir, monkeypatch):
+    """The job folder can be shared by several VMs. A peer VM's prune that is
+    still running predates this VM's boot, but it is not dead: only the age
+    rule may retire a lock another machine wrote."""
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    (jid,) = _old_jobs(tmp_jobs_dir, 1)
+    lock = tmp_jobs_dir / jobs.PRUNE_LOCK_NAME
+    lock.write_text("other-vm-0242ac110002 100 4242 1 100")
+    before_boot = time.time() - 120
+    os.utime(lock, (before_boot, before_boot))
+    monkeypatch.setattr(jobs.psutil, "boot_time", lambda: time.time() - 60)
+    assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 0
+    assert (tmp_jobs_dir / f"{jid}.json").exists()
+    assert lock.read_text() == "other-vm-0242ac110002 100 4242 1 100"
+
+
+def test_a_prune_whose_lock_was_taken_over_leaves_the_new_lock(tmp_jobs_dir, monkeypatch):
+    """When a slow prune's lock is taken over, finishing must not remove the
+    new holder's lock, or a third API could claim the folder mid-scan."""
+    monkeypatch.setattr(jobs, "PRUNE_MIN_ENTRIES", 1)
+    _old_jobs(tmp_jobs_dir, 1)
+    lock = tmp_jobs_dir / jobs.PRUNE_LOCK_NAME
+    real_prune_claimed = jobs._prune_claimed
+
+    def taken_over_mid_scan(*args, **kwargs):
+        lock.write_text("other-vm-0242ac110002 100 4242 1 100")
+        return real_prune_claimed(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "_prune_claimed", taken_over_mid_scan)
+    assert jobs.prune_old_jobs(max_age_seconds=24 * 3600) == 1
+    assert lock.read_text() == "other-vm-0242ac110002 100 4242 1 100"
 
 
 def test_prune_checks_the_marker_again_after_claiming(tmp_jobs_dir, monkeypatch):

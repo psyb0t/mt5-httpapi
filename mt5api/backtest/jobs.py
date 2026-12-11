@@ -14,8 +14,10 @@ import json
 import os
 import re
 import shutil
+import socket
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 
 import psutil
@@ -71,7 +73,10 @@ PRUNE_MARKER_NAME = ".job-prune-marker"
 # belongs to a prune that died and is taken over; a running prune refreshes its
 # lock as it goes, so a slow one is never mistaken for a dead one. The boot check
 # matters because the job folder lives on the host and keeps the lock when a VM
-# is killed mid-prune, and the prune only runs at API startup.
+# is killed mid-prune, and the prune only runs at API startup. Several VMs can
+# share one job folder (the default multi-VM log directory), so the lock names
+# the machine that wrote it and the boot check applies only to this machine's
+# locks: another VM's running prune also predates this boot.
 PRUNE_LOCK_NAME = ".job-prune-lock"
 PRUNE_LOCK_STALE_SECONDS = 3600
 PRUNE_LOCK_REFRESH_EVERY = 500
@@ -381,7 +386,8 @@ def prune_old_jobs(max_age_seconds: int | None = None) -> int:
     if _marker_is_fresh(marker):
         return 0
     lock = os.path.join(BACKTEST_JOB_DIR, PRUNE_LOCK_NAME)
-    if not _claim_prune(lock):
+    token = _claim_prune(lock)
+    if not token:
         return 0
     try:
         # A peer may have finished a prune between our marker check and the
@@ -390,7 +396,7 @@ def prune_old_jobs(max_age_seconds: int | None = None) -> int:
             return 0
         pruned = _prune_claimed(marker, lock, max_age_seconds)
     finally:
-        _release_prune(lock)
+        _release_prune(lock, token)
     if pruned:
         log.info(
             "backtest prune: retired %d terminal job(s) older than %ds",
@@ -407,8 +413,8 @@ def _marker_is_fresh(marker: str) -> bool:
         return False
 
 
-def _claim_prune(lock: str) -> bool:
-    """Take the VM-wide prune claim; False when a live peer already holds it.
+def _claim_prune(lock: str) -> str | None:
+    """Take the prune claim; returns its token, or None when a live peer holds it.
 
     O_CREAT|O_EXCL is atomic on NTFS and on the SMB share the VMs use, so of
     all the APIs a VM boot starts together exactly one gets the lock. A lock
@@ -419,22 +425,29 @@ def _claim_prune(lock: str) -> bool:
     lock's age just before the winner replaced it can still rename the new
     lock away and prune beside the winner; that leaves two scans, not a
     failure, because each skips files the other removed.
+
+    A lock from before this boot counts as dead only when this machine wrote
+    it. A lock another VM wrote is retired by age alone, since that VM's
+    prune may still be running.
     """
-    if _create_lock(lock):
-        return True
+    token = _create_lock(lock)
+    if token:
+        return token
     try:
         age = time.time() - os.path.getmtime(lock)
     except FileNotFoundError:
         return _create_lock(lock)  # the holder released it a moment ago
     except OSError:
-        return False
-    if age < PRUNE_LOCK_STALE_SECONDS and not _before_this_boot(time.time() - age):
-        return False
+        return None
+    if age < PRUNE_LOCK_STALE_SECONDS and not (
+        _lock_machine(lock) == _machine_id() and _before_this_boot(time.time() - age)
+    ):
+        return None
     retired = "%s.stale-%d-%d" % (lock, os.getpid(), threading.get_ident())
     try:
         os.rename(lock, retired)
     except OSError:
-        return False  # a peer took the stale lock over first
+        return None  # a peer took the stale lock over first
     try:
         os.remove(retired)
     except OSError:
@@ -452,21 +465,55 @@ def _before_this_boot(stamp: float) -> bool:
         return False
 
 
-def _create_lock(lock: str) -> bool:
+def _machine_id() -> str:
+    # The host name alone can repeat across VMs built from one image; the MAC
+    # address tells them apart. If uuid cannot read a MAC it returns a random
+    # number per process, which only makes this machine's own stale locks
+    # wait for the age rule.
+    return "%s-%012x" % (socket.gethostname() or "unknown", uuid.getnode())
+
+
+def _lock_machine(lock: str) -> str | None:
+    try:
+        with open(lock, "r", encoding="ascii", errors="replace") as handle:
+            fields = handle.read(256).split()
+    except OSError:
+        return None
+    # A lock in the earlier "<pid> <time>" form names no machine.
+    return fields[0] if len(fields) == 5 else None
+
+
+def _create_lock(lock: str) -> str | None:
+    token = "%s %d %d %d %d" % (
+        _machine_id(),
+        int(_boot_time_or_zero()),
+        os.getpid(),
+        threading.get_ident(),
+        int(time.time()),
+    )
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        return False
+        return None
     except OSError as exc:
         log.warning("backtest prune: cannot create lock %s: %s", lock, exc)
-        return False
+        return None
     try:
-        os.write(fd, ("%d %d" % (os.getpid(), int(time.time()))).encode("ascii"))
+        os.write(fd, token.encode("ascii", errors="replace"))
     except OSError:
-        pass  # the file's existence is the claim; its content is only a hint
+        # The file's existence is still the claim. Release cannot match an
+        # empty lock to this token, so it is left for the age rule.
+        pass
     finally:
         os.close(fd)
-    return True
+    return token
+
+
+def _boot_time_or_zero() -> float:
+    try:
+        return psutil.boot_time()
+    except Exception:  # noqa: BLE001 - only recorded as a hint
+        return 0
 
 
 def _refresh_lock(lock: str) -> None:
@@ -476,7 +523,18 @@ def _refresh_lock(lock: str) -> None:
         pass  # worst case a very slow prune is taken over; peers skip gone files
 
 
-def _release_prune(lock: str) -> None:
+def _release_prune(lock: str, token: str) -> None:
+    # Remove the lock only while it still holds this prune's token: when a
+    # slow prune's lock was taken over, the file now belongs to the new holder.
+    try:
+        with open(lock, "r", encoding="ascii", errors="replace") as handle:
+            if handle.read(256) != token:
+                return
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        log.warning("backtest prune: cannot read lock %s: %s", lock, exc)
+        return
     try:
         os.remove(lock)
     except FileNotFoundError:
