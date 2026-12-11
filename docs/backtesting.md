@@ -206,6 +206,16 @@ directory holds 1000+ entries, and at most once a day per VM: finished jobs
 (default `30d`) lose their state file and staging dir, so their
 status/report/log URLs return 404 from then on.
 
+The prune runs at most once a day per job folder, which every API on a VM
+shares, and with the default multi-VM `log_dir` every VM shares too. The API
+that creates `.job-prune-lock` in the job folder (an exclusive create) scans it
+and writes `.job-prune-marker` when done; the others skip the prune at once, so
+a VM boot does not start one scan per terminal. The lock names the machine that
+wrote it. A lock this VM wrote before its last boot, or any lock older than an
+hour, is taken to belong to a prune that died, and the next startup takes it
+over. A prune removes the lock when it finishes only if the lock is still its
+own.
+
 ### Asset sources
 
 Send the expert and set file inline for one-off runs, or dump reusable ones in

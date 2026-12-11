@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Only one API per VM prunes the shared backtest job folder after a boot.** The daily prune wrote its marker only when it finished, so when a VM started all its APIs at once every one of them scanned the same folder (11,353 entries on 6 Dec 2026), removed files the others were about to read, logged hundreds of `backtest prune: cannot read ... [Errno 2]` lines, and kept `GET /busy` at 8 to 13 seconds for about 10 minutes. The prune is now claimed first with an exclusive `.job-prune-lock` in the job folder: one API prunes, the others return at once, and a lock left by a prune that died is taken over after an hour, or at the next boot of the VM that wrote it. A live prune on another VM that shares the job folder keeps its lock, and a prune that finishes removes the lock only while it is still its own. A job file that is already gone is skipped without a warning. See [docs/backtesting.md](docs/backtesting.md).
+
 ## [v4.39.1]: 2026-12-06
 
 ### Fixed
