@@ -23,6 +23,7 @@ import configparser
 import contextlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -330,7 +331,7 @@ def _tail(text, limit=DIAGNOSTIC_TAIL_CHARS):
 TAIL_MAX_BYTES = 256 * 1024
 
 
-def _read_tail_text(path, max_bytes=TAIL_MAX_BYTES):
+def _read_tail_text(path, max_bytes=TAIL_MAX_BYTES, start=0, end=None):
     """Decode at most the final ``max_bytes`` of ``path``.
 
     Encoding is sniffed from the file's first two bytes: a BOM means
@@ -341,17 +342,34 @@ def _read_tail_text(path, max_bytes=TAIL_MAX_BYTES):
     intact. When the window starts mid-file, everything up to the first
     newline is dropped — a truncated first line reads as garbage, and a tail
     endpoint never needs it.
+
+    ``start`` and ``end`` limit the read to one byte range of the file: one
+    job's part of a log the terminal shares between jobs (_tester_log_tail).
+    The window is then the final ``max_bytes`` of that range. The log
+    rotation empties an oversize log in place, so a file now shorter than
+    ``end`` lost the range's bytes, and anything there now was written later:
+    that reads as "". A ``start`` past the range's end means the file was
+    emptied after ``start`` was taken and has started again: the range then
+    starts at 0.
     """
     try:
         with open(path, "rb") as handle:
             head = handle.read(2)
             utf16 = head == b"\xff\xfe" or (len(head) == 2 and head[1] == 0)
             size = handle.seek(0, os.SEEK_END)
-            offset = max(0, size - max_bytes)
+            if end is None:
+                stop = size
+            elif size < end:
+                return ""
+            else:
+                stop = end
+            if start > stop:
+                start = 0
+            offset = max(start, stop - max_bytes)
             if utf16 and offset % 2:
                 offset -= 1
             handle.seek(offset)
-            raw = handle.read()
+            raw = handle.read(stop - offset)
     except OSError:
         return ""
 
@@ -360,7 +378,7 @@ def _read_tail_text(path, max_bytes=TAIL_MAX_BYTES):
     else:
         text = raw.decode("utf-8", errors="replace")
 
-    if offset > 0:
+    if offset > start:
         first_break = text.find("\n")
         if first_break != -1:
             text = text[first_break + 1:]
@@ -840,6 +858,22 @@ def _run_lock(job_id):
         RUN_LOCK.release()
 
 
+@contextlib.contextmanager
+def _tester_log_end_on_exit(job_id):
+    """Note where this job's part of the tester log ends as the block exits.
+
+    Entered right after _run_lock in the same `with`, so it exits first, while
+    the lock is still held: no other job can have launched on this terminal.
+    """
+    try:
+        yield
+    finally:
+        try:
+            _note_tester_log_end(job_id)
+        except Exception:  # noqa: BLE001 - a log mark must not fail the run
+            log.exception("backtest tester log end mark failed job=%s", job_id)
+
+
 def _settle_after_cancel(job_id, watch_seconds=0):
     """Inside RUN_LOCK: stop the cancelled run and wait for its processes to go,
     so the next job does not launch onto agents still holding their ports.
@@ -959,7 +993,7 @@ def _run_job(job_id):
 
     started_at = jobs.now_iso()
     start_time = time.time()
-    with _run_lock(job_id):
+    with _run_lock(job_id), _tester_log_end_on_exit(job_id):
         _raise_if_cancelled(job_id)
         jobs.update_job(job_id, status="running", startedAt=started_at)
         try:
@@ -981,6 +1015,9 @@ def _run_job(job_id):
             # cannot finish either (see _updater_processes).
             _clear_stale_updaters()
             _raise_if_cancelled(job_id)
+            # Where the shared Strategy Tester log stands now: /tail shows
+            # this job only what is written after it (_tester_log_tail).
+            _record_tester_log_start(job_id)
             with open(job["logPath"], "w", encoding="utf-8") as log_handle:
                 try:
                     result = subprocess.run(
@@ -1070,7 +1107,11 @@ def _run_job(job_id):
     # replacement rather than failing a backtest that is still going to finish.
     report_paths = _report_candidates(job)
     if duration < RELAUNCH_MAX_EXIT_SECONDS and not _any_report_exists(report_paths):
+        # The replacement terminal's lines are this job's run too: /tail reads
+        # on to the log's end while it runs, and the end is noted after it.
+        _clear_tester_log_end(job_id)
         _await_self_relaunch(job_id, report_paths, start_time + job["timeoutSeconds"])
+        _note_tester_log_end(job_id)
         duration = round(time.time() - start_time, 3)
         if _cancel_requested(job_id):
             # Cancelled while waiting for MT5's replacement terminal: that one is the run.
@@ -1299,12 +1340,145 @@ def _tail_dir_log(log_dir, lines):
     return newest.path, "\n".join(tail_lines[-lines:])
 
 
+#: MT5 names each day's log `<YYYYMMDD>.log` by the VM's local date, so the
+#: names sort in the order the days were written.
+_DATED_LOG_RE = re.compile(r"^\d{8}\.log$", re.IGNORECASE)
+#: The day logs one tail reads at most: a run that crosses midnight spans two.
+TESTER_LOG_TAIL_MAX_FILES = 3
+
+
+def _tester_log_dir():
+    return os.path.join(TERMINAL_DIR, "Tester", "logs")
+
+
+def _dated_logs(log_dir):
+    """The `<YYYYMMDD>.log` names in `log_dir`, oldest day first."""
+    try:
+        names = [
+            entry.name
+            for entry in os.scandir(log_dir)
+            if entry.is_file() and _DATED_LOG_RE.match(entry.name)
+        ]
+    except OSError:
+        return []
+    return sorted(names)
+
+
+def _tester_log_mark():
+    """Where the Strategy Tester log stands now, as `{"file", "offset"}`: the
+    newest day log and its size in bytes, or `{"file": None, "offset": 0}` when
+    there is no log yet. None when the size cannot be read."""
+    names = _dated_logs(_tester_log_dir())
+    if not names:
+        return {"file": None, "offset": 0}
+    try:
+        size = os.path.getsize(os.path.join(_tester_log_dir(), names[-1]))
+    except OSError:
+        return None
+    return {"file": names[-1], "offset": size}
+
+
+def _record_tester_log_start(job_id):
+    """Note where the tester log stands before this job launches, on the job
+    (`tester_log_start`) so every /tail poll can read it."""
+    mark = _tester_log_mark()
+    if mark is None:
+        return
+    try:
+        jobs.update_job(job_id, tester_log_start=mark)
+    except (OSError, KeyError) as exc:
+        log.warning("backtest cannot record tester_log_start job=%s: %s", job_id, exc)
+
+
+def _note_tester_log_end(job_id):
+    """Note on the job where its part of the tester log ends
+    (`tester_log_end`). Called as the job lets go of the terminal, and again
+    after a wait for MT5's replacement terminal, whose lines are this job's."""
+    job = jobs.load_job(job_id)
+    if job is None or job.get("tester_log_start") is None:
+        return
+    mark = _tester_log_mark()
+    if mark is None:
+        return
+    try:
+        jobs.update_job(job_id, tester_log_end=mark)
+    except (OSError, KeyError) as exc:
+        log.warning("backtest cannot record tester_log_end job=%s: %s", job_id, exc)
+
+
+def _clear_tester_log_end(job_id):
+    """Let /tail read on to the log's end again (a replacement run is coming)."""
+    job = jobs.load_job(job_id)
+    if job is None or job.get("tester_log_end") is None:
+        return
+    try:
+        jobs.update_job(job_id, tester_log_end=None)
+    except (OSError, KeyError) as exc:
+        log.warning("backtest cannot clear tester_log_end job=%s: %s", job_id, exc)
+
+
+def _tester_log_tail(job, lines):
+    """Return (path_used, last N non-empty lines) of the Strategy Tester log
+    that this job's run wrote.
+
+    The tester log is the terminal's day log, shared by every job the terminal
+    runs that day, so its plain tail opened a run with the previous job's
+    lines: another user's expert, symbol and results. The read starts where
+    the log stood just before this job launched (`tester_log_start`) and, once
+    the job is over, stops where it stood when the job let go of the terminal
+    (`tester_log_end`). Day logs started after the launch (a run across
+    midnight) are read from their start. A job with no start mark (queued, a
+    startup-expert job, or one from before these marks) has no tester lines.
+
+    Bounded like _tail_dir_log: the newest part is read first, at most
+    TAIL_MAX_BYTES of it, and an older day log only when the newer one holds
+    fewer than N lines.
+    """
+    start = job.get("tester_log_start")
+    if not isinstance(start, dict):
+        return None, ""
+    end = job.get("tester_log_end")
+    if not isinstance(end, dict):
+        end = None
+    elif end.get("file") is None:
+        return None, ""  # no tester log existed when the job ended
+
+    log_dir = _tester_log_dir()
+    first, last = start.get("file"), end.get("file") if end else None
+    parts = []
+    for name in _dated_logs(log_dir):
+        if first is not None and name < first:
+            continue
+        if last is not None and name > last:
+            continue
+        parts.append((
+            os.path.join(log_dir, name),
+            int(start.get("offset") or 0) if name == first else 0,
+            int(end.get("offset") or 0) if end and name == last else None,
+        ))
+    parts = parts[-TESTER_LOG_TAIL_MAX_FILES:]
+    if not parts:
+        return None, ""
+
+    tail_lines = []
+    for path, part_start, part_end in reversed(parts):
+        content = _read_tail_text(path, start=part_start, end=part_end)
+        part_lines = [
+            ln.strip().lstrip("﻿") for ln in content.splitlines() if ln.strip()
+        ]
+        tail_lines = [ln for ln in part_lines if ln] + tail_lines
+        if len(tail_lines) >= lines:
+            break
+    return parts[-1][0], "\n".join(tail_lines[-lines:])
+
+
 def get_tail(job_id):
     """Live log tail — works for queued/running/completed jobs.
 
     Returns JSON with:
       - terminalLog: last N lines of the MT5 terminal journal
-      - testerLog:   last N lines of the Strategy Tester sub-log (if present)
+      - testerLog:   last N lines of the Strategy Tester log written by this
+                     job's run, never an earlier or later job's (_tester_log_tail)
       - runLog:      stdout/stderr captured from terminal64.exe (usually sparse)
     """
     try:
@@ -1331,9 +1505,9 @@ def get_tail(job_id):
     terminal_log_dir = os.path.join(TERMINAL_DIR, "logs")
     terminal_log_file, terminal_log = _tail_dir_log(terminal_log_dir, n_lines)
 
-    # Strategy Tester sub-log: <TERMINAL_DIR>/Tester/logs/YYYYMMDD.log
-    tester_log_dir = os.path.join(TERMINAL_DIR, "Tester", "logs")
-    tester_log_file, tester_log = _tail_dir_log(tester_log_dir, n_lines)
+    # Strategy Tester sub-log: <TERMINAL_DIR>/Tester/logs/YYYYMMDD.log, only
+    # the part this job's run wrote.
+    tester_log_file, tester_log = _tester_log_tail(job, n_lines)
 
     return jsonify(with_legacy_keys({
         "jobId": job_id,
