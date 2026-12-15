@@ -22,6 +22,11 @@ func TestTerminalResponsesDecodeCurrentFields(t *testing.T) {
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			"broker_utc_offset_hours":   3.5,
 			"broker_utc_offset_seconds": 12600,
+			"broker_clock_rule": map[string]any{
+				"standard_offset_seconds": 7200,
+				"dst":                     "eu",
+			},
+			"broker_clock_verified_from": 1700000000,
 		}); err != nil {
 			t.Fatalf("encode terminal response: %v", err)
 		}
@@ -52,5 +57,12 @@ func TestTerminalResponsesDecodeCurrentFields(t *testing.T) {
 	}
 	if terminal.BrokerUTCOffsetSeconds != 12600 {
 		t.Fatalf("unexpected UTC offset seconds: %v", terminal.BrokerUTCOffsetSeconds)
+	}
+	rule := BrokerClockRule{StandardOffsetSeconds: 7200, DST: "eu"}
+	if terminal.BrokerClockRule == nil || *terminal.BrokerClockRule != rule {
+		t.Fatalf("unexpected broker clock rule: %#v", terminal.BrokerClockRule)
+	}
+	if terminal.BrokerClockVerifiedFrom == nil || *terminal.BrokerClockVerifiedFrom != 1700000000 {
+		t.Fatalf("unexpected broker clock coverage: %#v", terminal.BrokerClockVerifiedFrom)
 	}
 }

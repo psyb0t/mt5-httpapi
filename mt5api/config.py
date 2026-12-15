@@ -3,10 +3,18 @@ import logging
 import math
 import os
 import re
+from datetime import datetime
 
 import MetaTrader5 as mt5
 
 from mt5api import terminal_mcp
+from mt5api.clock_rules import (
+    HOUR,
+    MAX_OFFSET_HOURS,
+    MIN_OFFSET_HOURS,
+    OffsetSpan,
+    parse_rule,
+)
 
 HOST = "0.0.0.0"
 
@@ -150,6 +158,8 @@ def match_terminal_config(terms, broker=None, account=None, instance=None):
             "instance": terminal_instance,
             "port": terminal.get("port"),
             "utc_offset": terminal.get("utc_offset", "0"),
+            "broker_clock": terminal.get("broker_clock"),
+            "offset_periods": terminal.get("offset_periods", []),
             "mode": (terminal.get("mode") or "live"),
             "symbol_suffix": terminal.get("symbol_suffix"),
             "chartctl": terminal.get("chartctl"),
@@ -278,12 +288,7 @@ def make_identity(broker, account="", instance=DEFAULT_INSTANCE):
 
 
 def load_terminal_config():
-    """Default broker/account when CLI args aren't supplied.
-
-    start.bat always passes --broker/--account/--port/--utc-offset, so
-    this is only hit when running the API directly for testing. Falls
-    back to the first entry in config.yaml's terminals list.
-    """
+    """Find this terminal's settings, or the first entry for a direct launch."""
     cfg = load_yaml_config()
     terms = cfg.get("terminals") or []
     if _args.broker or _args.account or _args.instance:
@@ -295,6 +300,8 @@ def load_terminal_config():
         )
         if match:
             return match
+        # A partial match must not borrow a different account's clock.
+        return {"mode": "live"}
     if terms:
         return match_terminal_config(terms) or {
             "broker": "default",
@@ -398,7 +405,8 @@ COMPILE_INCLUDE_DIGESTS = _compile_setting(
 )
 
 UTC_OFFSET_RAW = (
-    _args.utc_offset if _args.utc_offset is not None else os.environ.get("UTC_OFFSET", "")
+    _args.utc_offset if _args.utc_offset is not None
+    else os.environ.get("UTC_OFFSET", _terminal_config.get("utc_offset", ""))
 )
 # `utc_offset: auto` makes mt5api.broker_clock measure the offset from live
 # ticks; UTC_OFFSET_SECONDS is then only the starting value (0) until a saved
@@ -408,6 +416,36 @@ UTC_OFFSET_AUTO_VALUE = "auto"
 UTC_OFFSET_AUTO = str(UTC_OFFSET_RAW).strip().lower() == UTC_OFFSET_AUTO_VALUE
 UTC_OFFSET_SECONDS = 0 if UTC_OFFSET_AUTO else parse_duration_to_seconds(UTC_OFFSET_RAW)
 UTC_OFFSET_HOURS = UTC_OFFSET_SECONDS / 3600.0
+
+
+def parse_clock_config(terminal):
+    """Parse explicit broker clocks and disjoint half-open UTC overrides."""
+    name = terminal.get("broker_clock")
+    rule = None if name is None else parse_rule(name)
+    periods = []
+    for period in terminal.get("offset_periods", []):
+        bounds = [datetime.fromisoformat(period[key]) for key in ("from", "to")]
+        if any(value.utcoffset() is None or value.utcoffset().total_seconds() or value.microsecond
+               for value in bounds):
+            raise ValueError("offset periods require whole-second UTC bounds")
+        start, end = (int(value.timestamp()) for value in bounds)
+        offset = period["offset_seconds"]
+        if type(offset) is not int or not MIN_OFFSET_HOURS * HOUR <= offset <= MAX_OFFSET_HOURS * HOUR:
+            raise ValueError("invalid broker UTC offset")
+        if end <= start or (periods and start <= periods[-1].end):
+            raise ValueError("offset periods must be sorted and disjoint")
+        periods.append(OffsetSpan(start, end - 1, offset))
+    return rule, tuple(periods)
+
+
+try:
+    BROKER_CLOCK_RULE, BROKER_OFFSET_PERIODS = parse_clock_config(_terminal_config)
+except (KeyError, TypeError, ValueError, OverflowError, OSError):
+    logging.getLogger("mt5api").warning("Invalid broker_clock or offset_periods configuration")
+    BROKER_CLOCK_RULE, BROKER_OFFSET_PERIODS = None, ()
+    BROKER_CLOCK_CONFIG_VALID = False
+else:
+    BROKER_CLOCK_CONFIG_VALID = True
 _BACKTEST_TIMEOUT_ENV = os.environ.get("BACKTEST_TIMEOUT")
 _BACKTEST_TIMEOUT_CONFIG = load_yaml_config().get("backtest_timeout")
 BACKTEST_TIMEOUT_RAW = next(

@@ -279,6 +279,13 @@ terminals:
     account: tenkchallenge
     port: 5001
     utc_offset: "0"
+    # Set a historical rule once verified for this account.
+    # broker_clock: ny7
+    # Offset periods take precedence within their UTC bounds.
+    # offset_periods:
+    #   - from: "2023-01-01T00:00:00Z"
+    #     to: "2023-02-01T00:00:00Z"
+    #     offset_seconds: 7200
     mode: live
     symbol_suffix: ""
     # vm: my-vm-name  # uncomment to pin this terminal to a specific VM

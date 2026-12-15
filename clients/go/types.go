@@ -21,6 +21,11 @@ type SuccessResponse struct {
 	Error   string `json:"error,omitempty"`
 }
 
+type BrokerClockRule struct {
+	StandardOffsetSeconds int    `json:"standard_offset_seconds"`
+	DST                   string `json:"dst"`
+}
+
 type Terminal struct {
 	CommunityAccount       bool    `json:"community_account"`
 	CommunityConnection    bool    `json:"community_connection"`
@@ -46,6 +51,9 @@ type Terminal struct {
 	CommonDataPath         string  `json:"commondata_path"`
 	BrokerUTCOffsetHours   float64 `json:"broker_utc_offset_hours"`
 	BrokerUTCOffsetSeconds int     `json:"broker_utc_offset_seconds"`
+
+	BrokerClockRule         *BrokerClockRule `json:"broker_clock_rule"`
+	BrokerClockVerifiedFrom *int64           `json:"broker_clock_verified_from"`
 }
 
 type Account struct {

@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.40.0]: 2026-12-15
+
+### Fixed
+
+- **Historical rates, ticks and trade history follow the broker clock at the time of each row.** A terminal with `utc_offset: auto` fits its clock to hourly FX history. An explicit `broker_clock` or verified `offset_periods` can cover older dates. Requests without a known offset return HTTP 409. See [historical timestamps](docs/rest-api.md#historical-timestamps).
+
 ## [v4.39.2]: 2026-12-11
 
 ### Fixed

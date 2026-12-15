@@ -27,6 +27,7 @@ from mt5api.config import (
     load_yaml_config,
 )
 from mt5api import broker_clock
+from mt5api.clock_rules import ClockUnavailable, IncompleteClockRead, InvalidClockRange
 from mt5api.logger import log
 
 # Field names whose values are unix-seconds in BROKER time and need to be
@@ -383,6 +384,15 @@ def with_mt5(handler):
             return resp, 503
         except MT5Timeout as e:
             return jsonify({"error": f"mt5 call timed out: {e}"}), 504
+        except ClockUnavailable:
+            return jsonify({
+                "error": "Broker clock is unknown or ambiguous for this history",
+                "code": "BROKER_CLOCK_UNAVAILABLE",
+            }), 409
+        except InvalidClockRange:
+            return jsonify({"error": "Timestamp range exceeds supported calendar bounds"}), 400
+        except IncompleteClockRead:
+            return jsonify({"error": "MT5 did not return every part of the range"}), 502
     return wrapper
 
 
@@ -664,10 +674,18 @@ def _reapply_webrequest_after_restart():
         log.exception("WebRequest re-apply after restart could not start")
 
 
-def to_dict(named_tuple):
+def to_dict(named_tuple, clock=None):
     if named_tuple is None:
         return None
     d = named_tuple._asdict()
+    if clock is not None:
+        for k in TIME_FIELDS_SECONDS:
+            if d.get(k):
+                d[k] = clock.to_utc(int(d[k]))
+        for k in TIME_FIELDS_MS:
+            if d.get(k):
+                d[k] = clock.to_utc_ms(d[k])
+        return d
     offset = broker_clock.offset_seconds()
     if offset == 0:
         return d

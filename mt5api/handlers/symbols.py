@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timezone
+from operator import itemgetter
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
@@ -7,7 +8,7 @@ from flask import jsonify, request
 
 import MetaTrader5 as mt5
 
-from mt5api import symbol_cache
+from mt5api import broker_clock, symbol_cache
 from mt5api.config import (
     MAX_BARS,
     MAX_BARS_KEY,
@@ -24,13 +25,10 @@ from mt5api.config import (
 from mt5api.jsonkeys import with_legacy_keys
 from mt5api.logger import log
 from mt5api.mt5client import (
-    broker_to_utc_ms,
-    broker_to_utc_seconds,
     ensure_initialized,
     ensure_symbol,
     m,
     to_dict,
-    utc_seconds_to_broker_dt,
     with_mt5,
 )
 
@@ -112,20 +110,6 @@ def _parse_count(count_arg):
         return int(count_arg), None
     except ValueError:
         return None, _BAD_COUNT
-
-
-def _in_window(rows, from_utc, to_utc):
-    """The SDK rows (bars or ticks) whose real-UTC time is within
-    [from_utc, to_utc], inclusive.
-
-    copy_rates_range does not keep to its window: asked for a window entirely
-    before a symbol's first stored bar, a live terminal answered with the
-    first bar it had, years after the window. Filtering here makes a range
-    answer exactly what was asked for, and [] when nothing falls inside.
-    """
-    if rows is None:
-        return []
-    return [r for r in rows if from_utc <= broker_to_utc_seconds(r[0]) <= to_utc]
 
 
 def _count_over_maxbars(abs_count):
@@ -337,19 +321,26 @@ def get_tick(symbol):
     tick = m(mt5.symbol_info_tick, symbol)
     if tick is None:
         return jsonify({"error": f"No tick for {symbol}"}), 404
-    return jsonify(to_dict(tick))
+    return jsonify(to_dict(tick, broker_clock.historical_clock()))
 
 
-def _rates_to_dicts(rates):
+def _rates_to_dicts(rates, clock):
     return [{
-        "time": broker_to_utc_seconds(r[0]),
+        "time": clock.to_utc(int(r[0])),
         "open": float(r[1]), "high": float(r[2]),
         "low": float(r[3]), "close": float(r[4]), "tick_volume": int(r[5]),
         "spread": int(r[6]), "real_volume": int(r[7]),
     } for r in rates]
 
 
-def _fetch_rates(symbol):
+def _rates_range(clock, symbol, timeframe, start, end):
+    return clock.fetch_range(
+        start, end, lambda df, dt: m(mt5.copy_rates_range, symbol, timeframe, df, dt),
+        itemgetter(0),
+    )
+
+
+def _fetch_rates(symbol, clock):
     """Resolve a rates query from request.args. Returns (rates, tf_str, err).
 
     On success: (rates_list_or_empty, tf_str, None) — rates may be an empty
@@ -389,10 +380,8 @@ def _fetch_rates(symbol):
                 jsonify({"error": _BAD_RANGE_ANCHOR}),
                 400,
             )
-        df = utc_seconds_to_broker_dt(from_utc)
-        dt = utc_seconds_to_broker_dt(to_utc)
-        rates = m(mt5.copy_rates_range, symbol, timeframe, df, dt)
-        return _in_window(rates, from_utc, to_utc), tf_str, None
+        rates = _rates_range(clock, symbol, timeframe, from_utc, to_utc)
+        return rates or [], tf_str, None
 
     count, count_err = _parse_count(count_arg)
     if count_err is not None:
@@ -415,7 +404,6 @@ def _fetch_rates(symbol):
         return None, "", _count_over_maxbars_error(count, maxbars)
 
     if anchor_utc is not None:
-        df = utc_seconds_to_broker_dt(anchor_utc)
         if count > 0:
             # Forward from anchor (inclusive): MT5's copy_rates_from goes
             # BACKWARD from a date. Fake forward-by-count with a windowed
@@ -425,13 +413,11 @@ def _fetch_rates(symbol):
             rates = []
             for _ in range(RATES_FORWARD_MAX_ATTEMPTS):
                 end_utc = anchor_utc + int(abs_count * tf_secs * mult) + tf_secs
-                end_dt = utc_seconds_to_broker_dt(end_utc)
-                got = m(mt5.copy_rates_range, symbol, timeframe, df, end_dt)
+                got = _rates_range(clock, symbol, timeframe, anchor_utc, end_utc)
                 if got is None:
                     rates = []
                     break
-                rates = [r for r in got
-                         if broker_to_utc_seconds(r[0]) >= anchor_utc]
+                rates = got
                 if len(rates) >= abs_count:
                     rates = rates[:abs_count]
                     break
@@ -439,7 +425,7 @@ def _fetch_rates(symbol):
         else:
             # Backward ending at anchor (inclusive): copy_rates_from natively
             # returns abs_count bars whose time is at-or-before anchor.
-            rates = m(mt5.copy_rates_from, symbol, timeframe, df, abs_count)
+            rates = m(mt5.copy_rates_from, symbol, timeframe, clock.broker_datetime(anchor_utc), abs_count)
     else:
         # No `from` — last N bars from current bar
         rates = m(mt5.copy_rates_from_pos, symbol, timeframe, 0, abs_count)
@@ -451,20 +437,21 @@ def _fetch_rates(symbol):
 def get_rates(symbol):
     if not ensure_initialized():
         return jsonify({"error": "MT5 not initialized"}), 503
-    rates, _, err = _fetch_rates(symbol)
+    clock = broker_clock.historical_clock()
+    rates, _, err = _fetch_rates(symbol, clock)
     if err is not None:
         return err
-    return jsonify(_rates_to_dicts(rates))
+    return jsonify(_rates_to_dicts(rates, clock))
 
 
-def _bars_to_wickworks(rates):
-    """Convert MT5 bars to Wickworks v0.7 canonical OHLCV bars."""
+def _bars_to_wickworks(bars):
+    """Wickworks uses tick volume for its canonical OHLCV volume."""
     return [{
-        "time": broker_to_utc_seconds(r[0]),
-        "open": float(r[1]), "high": float(r[2]),
-        "low": float(r[3]), "close": float(r[4]),
-        "volume": int(r[5]),
-    } for r in rates]
+        "time": bar["time"],
+        "open": bar["open"], "high": bar["high"],
+        "low": bar["low"], "close": bar["close"],
+        "volume": bar["tick_volume"],
+    } for bar in bars]
 
 
 def _call_wickworks(payload):
@@ -512,11 +499,12 @@ def get_rates_ta(symbol):
     if not isinstance(indicators, dict) or not indicators:
         return jsonify({"error": "request body must include a non-empty 'indicators' object"}), 400
 
-    rates, tf_str, err = _fetch_rates(symbol)
+    clock = broker_clock.historical_clock()
+    rates, tf_str, err = _fetch_rates(symbol, clock)
     if err is not None:
         return err
 
-    bars_out = _rates_to_dicts(rates)
+    bars_out = _rates_to_dicts(rates, clock)
     if not rates:
         return jsonify({
             "symbol": symbol,
@@ -528,7 +516,7 @@ def get_rates_ta(symbol):
     wickworks_payload = {
         "symbol": symbol,
         "timeframe": tf_str,
-        "bars": _bars_to_wickworks(rates),
+        "bars": _bars_to_wickworks(bars_out),
         "indicators": indicators,
     }
     ta_body, status, conn_err = _call_wickworks(wickworks_payload)
@@ -550,7 +538,24 @@ def get_rates_ta(symbol):
     })
 
 
-def _ticks_backward(symbol, anchor_utc, abs_count, flags):
+def _ticks_range(clock, symbol, flags, start, end):
+    return clock.fetch_range(
+        start, end, lambda df, dt: m(mt5.copy_ticks_range, symbol, df, dt, flags),
+        itemgetter(0),
+    )
+
+
+def _ticks_to_dicts(ticks, clock):
+    return [{
+        "time": clock.to_utc(int(t[0])),
+        "bid": float(t[1]), "ask": float(t[2]),
+        "last": float(t[3]), "volume": int(t[4]),
+        "time_msc": clock.to_utc_ms(t[5]),
+        "flags": int(t[6]), "volume_real": float(t[7]),
+    } for t in ticks]
+
+
+def _ticks_backward(clock, symbol, anchor_utc, abs_count, flags):
     """The abs_count ticks ending at anchor_utc (inclusive), oldest first.
 
     copy_ticks_from natively goes FORWARD and the SDK has no backward-by-count
@@ -559,7 +564,6 @@ def _ticks_backward(symbol, anchor_utc, abs_count, flags):
     market can leave fewer than abs_count ticks inside the last window; those
     are returned as they are, or [] when there are none.
     """
-    df = utc_seconds_to_broker_dt(anchor_utc)
     window = max(
         TICKS_BACKWARD_FLOOR_WINDOW_SEC,
         int(abs_count * TICKS_BACKWARD_INITIAL_SEC_PER_TICK),
@@ -567,12 +571,9 @@ def _ticks_backward(symbol, anchor_utc, abs_count, flags):
     ticks = []
     for _ in range(TICKS_BACKWARD_MAX_ATTEMPTS):
         start_utc = max(0, anchor_utc - window)
-        df_start = utc_seconds_to_broker_dt(start_utc)
-        got = m(mt5.copy_ticks_range, symbol, df_start, df, flags)
-        if got is None:
+        ticks = _ticks_range(clock, symbol, flags, start_utc, anchor_utc)
+        if ticks is None:
             return []
-        ticks = [t for t in got
-                 if broker_to_utc_seconds(t[0]) <= anchor_utc]
         if len(ticks) >= abs_count:
             return ticks[-abs_count:]
         window *= 2
@@ -583,6 +584,7 @@ def _ticks_backward(symbol, anchor_utc, abs_count, flags):
 def get_ticks(symbol):
     if not ensure_initialized():
         return jsonify({"error": "MT5 not initialized"}), 503
+    clock = broker_clock.historical_clock()
 
     if not ensure_symbol(symbol):
         return jsonify({"error": f"Symbol {symbol} not found"}), 404
@@ -609,18 +611,8 @@ def get_ticks(symbol):
         to_utc = _parse_anchor(date_to)
         if from_utc is None or to_utc is None:
             return jsonify({"error": _BAD_RANGE_ANCHOR}), 400
-        df = utc_seconds_to_broker_dt(from_utc)
-        dt = utc_seconds_to_broker_dt(to_utc)
-        ticks = _in_window(m(mt5.copy_ticks_range, symbol, df, dt, flags), from_utc, to_utc)
-        if not ticks:
-            return jsonify([])
-        return jsonify([{
-            "time": broker_to_utc_seconds(t[0]),
-            "bid": float(t[1]), "ask": float(t[2]),
-            "last": float(t[3]), "volume": int(t[4]),
-            "time_msc": broker_to_utc_ms(t[5]),
-            "flags": int(t[6]), "volume_real": float(t[7]),
-        } for t in ticks])
+        ticks = _ticks_range(clock, symbol, flags, from_utc, to_utc)
+        return jsonify(_ticks_to_dicts(ticks or [], clock))
 
     count, count_err = _parse_count(count_arg)
     if count_err is not None:
@@ -638,27 +630,20 @@ def get_ticks(symbol):
         anchor_utc = _parse_anchor(date_from)
         if anchor_utc is None:
             return jsonify({"error": "'from' must be unix seconds or YYYY_MM_DD[_HH_MM_SS]"}), 400
-        df = utc_seconds_to_broker_dt(anchor_utc)
         if count > 0:
             # Forward from anchor (inclusive). Unlike copy_rates_from,
             # copy_ticks_from natively goes FORWARD: returns abs_count ticks
             # whose time is at-or-after the anchor.
-            ticks = m(mt5.copy_ticks_from, symbol, df, abs_count, flags)
+            ticks = m(mt5.copy_ticks_from, symbol, clock.broker_datetime(anchor_utc), abs_count, flags)
         else:
-            ticks = _ticks_backward(symbol, anchor_utc, abs_count, flags)
+            ticks = _ticks_backward(clock, symbol, anchor_utc, abs_count, flags)
     else:
         # No `from`: the latest ticks up to now. copy_ticks_from reads forward
         # from its start date, so a fixed early date would give the oldest
         # ticks the terminal holds instead.
-        ticks = _ticks_backward(symbol, _now_utc_seconds(), abs_count, flags)
+        ticks = _ticks_backward(clock, symbol, _now_utc_seconds(), abs_count, flags)
 
     if ticks is None or len(ticks) == 0:
         return jsonify([])
 
-    return jsonify([{
-        "time": broker_to_utc_seconds(t[0]),
-        "bid": float(t[1]), "ask": float(t[2]),
-        "last": float(t[3]), "volume": int(t[4]),
-        "time_msc": broker_to_utc_ms(t[5]),
-        "flags": int(t[6]), "volume_real": float(t[7]),
-    } for t in ticks])
+    return jsonify(_ticks_to_dicts(ticks, clock))

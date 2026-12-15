@@ -25,8 +25,8 @@ this module works the offset out instead:
   start, so a restart on a weekend keeps the right value until the market
   opens.
 
-Every conversion in mt5client reads offset_seconds(). The value is one int
-replaced atomically, so a request never sees half an update.
+The current offset is kept for live operations. Historical reads use a
+configured clock or a rule fitted to raw hourly FX bars.
 """
 
 from __future__ import annotations
@@ -41,11 +41,15 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from mt5api.config import (
+    BROKER_CLOCK_CONFIG_VALID,
+    BROKER_CLOCK_RULE,
+    BROKER_OFFSET_PERIODS,
     TERMINAL_DIR,
     UTC_OFFSET_AUTO,
     UTC_OFFSET_SECONDS,
     WICKWORKS_URL,
 )
+from mt5api.clock_rules import Clock, ClockRule, DAY, HOUR, fit_clock
 from mt5api.logger import log
 
 # Broker offsets are whole hours almost everywhere and half hours at most, so
@@ -80,6 +84,8 @@ RETRY_INTERVAL_SECONDS = 60
 # The reference clock request must not hold up a measurement.
 REFERENCE_TIMEOUT_SECONDS = 3
 STATE_BASENAME = "broker_utc_offset.json"
+FX_REFERENCE_PREFIXES = MEASURE_SYMBOL_PREFIXES[:3]
+FIT_HISTORY_BARS = 400 * DAY // HOUR
 
 MODE_STATIC = "static"
 MODE_AUTO = "auto"
@@ -121,11 +127,27 @@ _history = History()
 # live tick from a frozen one. Cleared while the terminal is not connected, so
 # the jump from cached quotes to the server's on reconnect is not "moving".
 _last_ticks: dict[str, int] = {}
+_detected_clock: Clock | None = None
 
 
 def offset_seconds() -> int:
     """The broker's current UTC offset in seconds."""
     return _offset
+
+
+def historical_clock() -> Clock:
+    if not BROKER_CLOCK_CONFIG_VALID:
+        return Clock(None)
+    if BROKER_CLOCK_RULE is not None:
+        return Clock(BROKER_CLOCK_RULE, BROKER_OFFSET_PERIODS)
+    if not UTC_OFFSET_AUTO:
+        rule = None if BROKER_OFFSET_PERIODS else ClockRule(offset_seconds())
+        return Clock(rule, BROKER_OFFSET_PERIODS)
+    with _lock:
+        detected = _detected_clock
+        if detected is None:
+            return Clock(None, BROKER_OFFSET_PERIODS)
+        return Clock(detected.rule, BROKER_OFFSET_PERIODS, detected.verified_from)
 
 
 def snapshot() -> dict:
@@ -139,6 +161,15 @@ def snapshot() -> dict:
             "broker_utc_offset_measured_at": _measured_at,
             "broker_utc_offset_clock": _clock,
             "broker_utc_offset_error": _last_error,
+            "broker_clock_rule": (
+                {
+                    "standard_offset_seconds": rule.base,
+                    "dst": rule.dst,
+                }
+                if (rule := BROKER_CLOCK_RULE or (_detected_clock and _detected_clock.rule))
+                else None
+            ),
+            "broker_clock_verified_from": _detected_clock.verified_from if _detected_clock else None,
         }
 
 
@@ -340,12 +371,14 @@ def apply(value: int, reason: str, clock: str, path: str | None = None,
     """Make an accepted measurement current and save it. Only measure_once
     calls this, and only with a value decide() accepted from fresh readings;
     every save is logged with those readings so a wrong value can be traced."""
-    global _offset, _status, _measured_at, _clock, _last_error
+    global _offset, _status, _measured_at, _clock, _last_error, _detected_clock
     now = time.time()
     with _lock:
         old = _offset
         _offset, _status, _measured_at, _clock, _last_error = (
             value, STATUS_MEASURED, now, clock, None)
+        if _detected_clock is not None and _detected_clock.offset_at(int(now)) != value:
+            _detected_clock = None
     if value != old:
         log.warning("Broker UTC offset changed: %+.1fh -> %+.1fh (%s, %s clock)",
                     old / 3600, value / 3600, reason, clock)
@@ -392,11 +425,54 @@ def _loop() -> None:
     while True:
         try:
             measure_once()
+            _fit_history_once()
         except Exception:  # noqa: BLE001 - never kill the measuring thread
             log.exception("Broker UTC offset measurement failed")
         with _lock:
             measured = _status == STATUS_MEASURED and _last_error is None
         time.sleep(MEASURE_INTERVAL_SECONDS if measured else RETRY_INTERVAL_SECONDS)
+
+
+def _fit_history_once() -> None:
+    global _detected_clock
+    if not BROKER_CLOCK_CONFIG_VALID or BROKER_CLOCK_RULE is not None:
+        return
+    with _lock:
+        if _detected_clock is not None or _status != STATUS_MEASURED:
+            return
+        offset = _offset
+    import MetaTrader5 as mt5
+
+    from mt5api.mt5client import ensure_initialized, m, session
+
+    delta, _ = reference_utc_delta()
+    with session(bypass_queue_cap=True):
+        if not ensure_initialized():
+            return
+        info = m(mt5.terminal_info)
+        if not getattr(info, "connected", False):
+            return
+        limit = int(getattr(info, "maxbars", 0) or FIT_HISTORY_BARS)
+        if limit <= 1:
+            return
+        names = _measure_symbols(mt5, m)
+        name = next((name for name in names if name.upper().startswith(FX_REFERENCE_PREFIXES)), None)
+        if name is None or not m(mt5.symbol_select, name, True):
+            log.info("Broker clock detection waiting for an FX reference symbol")
+            return
+        rates = m(mt5.copy_rates_from_pos, name, mt5.TIMEFRAME_H1, 1, min(FIT_HISTORY_BARS, limit - 1))
+    if rates is None or len(rates) == 0:
+        log.info("Broker clock detection waiting for hourly history on %s", name)
+        return
+    detected = fit_clock([int(row[0]) for row in rates], int(time.time() + delta), offset)
+    if detected is None:
+        log.info("Broker clock detection found no unique historical rule on %s", name)
+        return
+    with _lock:
+        if _offset != offset:
+            return
+        _detected_clock = detected
+    log.info("Broker clock detected on %s: %s", name, detected.rule)
 
 
 def start() -> None:

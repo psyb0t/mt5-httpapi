@@ -243,12 +243,16 @@ Most brokers move their server clock twice a year, so a fixed number is an hour 
 
 `auto` needs a live-mode terminal; a `mode: backtest` terminal has no SDK session to measure with and keeps `0`.
 
-A fixed value still works and always wins: `"3h"`, `"3h30m"`, `"90m"`, `"-2h"` (west of UTC) or a bare number, which counts as hours. `scripts/measure-broker-offsets.py` prints the value to set (see [installation and configuration](installation-and-configuration.md)).
+A fixed offset such as `"3h"` or `"-2h"` still works for brokers with a constant clock. See [terminal settings](installation-and-configuration.md#configconfigyaml).
 
-When set, the API:
-- Subtracts the offset from every outgoing timestamp (tick time, rate time, position/order/deal times, `_msc` fields), so responses are real UTC unix.
-- Adds the offset to incoming `from`/`to` query params and to an order's `expiration` (`POST /orders`, `PUT /orders/:ticket`), so callers always pass real UTC unix and get back real UTC unix.
+#### Historical timestamps
 
-Inspect via `GET /terminal`: `broker_utc_offset_hours` (a float, `3.5` for 3h30m) and `broker_utc_offset_seconds` show what is in effect. `broker_utc_offset_mode` is `static` or `auto`. For `auto`, `broker_utc_offset_status` is `measured`, `saved` (loaded from the last run, not measured yet) or `fallback` (nothing measured or saved, so `0`); `broker_utc_offset_measured_at` is the unix time of the last accepted measurement, `broker_utc_offset_clock` is `host` or `vm`, and `broker_utc_offset_error` holds the reason the last reading was not used, or `null`.
+Rates, ticks, technical analysis and order/deal history use the broker's clock at each requested instant. The API splits UTC ranges at offset changes before calling MT5, then converts the returned timestamps back to UTC. The response fields still use Unix seconds for `time` and Unix milliseconds for `time_msc`. Daily bars still open at the broker's session boundary, expressed in UTC.
 
-If `utc_offset` is omitted (or `0`), the API passes raw broker timestamps through unchanged (pre-1.8 behavior).
+With `utc_offset: auto`, the API fits a clock rule to up to 52 weekends of hourly FX bars and checks it against the live measured offset. It needs at least 30 usable weekends. Auto covers history from the first weekend used by the fit. Set `broker_clock` to an independently verified rule, or provide verified `offset_periods` for older history or an account that changed its clock. A period overrides the rule inside its UTC bounds.
+
+If the clock is unknown for the requested period, or a returned wall-clock time falls in a repeated hour that cannot be resolved, the API returns HTTP 409 with `BROKER_CLOCK_UNAVAILABLE`. If MT5 fails one part of a split range, the API returns HTTP 502.
+
+`GET /terminal` reports the live measurement in `broker_utc_offset_seconds`, `broker_utc_offset_status`, `broker_utc_offset_measured_at` and `broker_utc_offset_error`. The fitted or configured historical rule appears in `broker_clock_rule` as its standard offset and DST region. `broker_clock_verified_from` is the earliest supported instant for an automatic fit. Live trading operations use the current offset.
+
+A terminal with no historical clock settings and a fixed `utc_offset` of zero passes raw broker timestamps through unchanged.

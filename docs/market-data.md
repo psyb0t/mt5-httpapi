@@ -263,6 +263,8 @@ curl -X POST -H "Authorization: Bearer $MT5_API_TOKEN" \
      "$MT5_API_URL/symbols/EURUSD/rates/ta?timeframe=H1&count=200"
 ```
 
+Historical candle and tick requests follow the broker's clock at the requested instant. See [historical timestamps](rest-api.md#historical-timestamps) for clock detection, manual overrides and HTTP 409 responses.
+
 ### Tick history
 
 **GET `/symbols/:symbol/ticks`** returns an array of ticks:

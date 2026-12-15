@@ -1,0 +1,268 @@
+"""Broker wall-clock rules and conversion independent of the host timezone."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from typing import Callable, Iterable, TypeVar
+from zoneinfo import ZoneInfo
+
+HOUR = 3600
+DAY = 24 * HOUR
+WEEK = 7 * DAY
+DST_ZONES = {
+    "us": "America/New_York",
+    "eu": "Europe/Athens",
+    "au": "Australia/Sydney",
+}
+STANDARD = "none"
+NAMED_RULES = {
+    "ny7": (2, "us"),
+    "eu_dst": (2, "eu"),
+    "uk": (0, "eu"),
+    "us_eastern": (-5, "us"),
+    "sydney": (10, "au"),
+    "utc": (0, STANDARD),
+}
+MIN_OFFSET_HOURS = -12
+MAX_OFFSET_HOURS = 14
+MAX_QUERY_SECONDS = 200 * 366 * DAY
+WEEKEND_GAP = 40 * HOUR
+MAX_WEEKEND_EDGE = 12 * HOUR
+MIN_WEEKS = 30
+MAX_WEEKS = 52
+MATCH_PERCENT = 80
+TIE_PERCENT = 2
+PERCENT = 100
+FX_CLOSE_HOUR = 17
+NY_TO_FX_DAY = 7 * HOUR
+SATURDAY = 5
+CHRISTMAS_EVE = (12, 24)
+NEW_YEARS_DAY = (1, 1)
+FIT_LOOKAHEAD = 5 * DAY
+MILLISECONDS_PER_SECOND = 1000
+Row = TypeVar("Row")
+
+
+class ClockUnavailable(Exception):
+    """The broker's historical offset cannot be established."""
+
+
+class InvalidClockRange(ValueError):
+    """The requested range exceeds supported calendar bounds."""
+
+
+class IncompleteClockRead(Exception):
+    """MT5 failed to read one segment of a historical query."""
+
+
+def utc_datetime(seconds: int) -> datetime:
+    try:
+        return datetime.fromtimestamp(seconds, timezone.utc)
+    except (ValueError, OSError, OverflowError) as err:
+        raise InvalidClockRange from err
+
+
+@lru_cache(maxsize=len(DST_ZONES))
+def _zone(dst: str) -> ZoneInfo:
+    return ZoneInfo(DST_ZONES[dst])
+
+
+@dataclass(frozen=True)
+class OffsetSpan:
+    start: int
+    end: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class ClockRule:
+    base: int
+    dst: str = STANDARD
+
+    def offset_at(self, utc: int) -> int:
+        if self.dst == STANDARD:
+            return self.base
+        daylight = utc_datetime(utc).astimezone(_zone(self.dst)).dst()
+        return self.base + (HOUR if daylight else 0)
+
+    def spans(self, start: int, end: int) -> list[OffsetSpan]:
+        if end - start > MAX_QUERY_SECONDS:
+            raise InvalidClockRange
+        utc_datetime(start)
+        utc_datetime(end)
+        if self.dst == STANDARD:
+            return [OffsetSpan(start, end, self.base)]
+        offset = self.offset_at(start)
+        left = start
+        spans = []
+        # The supported seasonal rules have at most one switch in a week.
+        while left < end:
+            right = min(left + WEEK, end)
+            next_offset = self.offset_at(right)
+            if next_offset != offset:
+                lo, hi = left, right
+                while hi - lo > 1:
+                    middle = (lo + hi) // 2
+                    if self.offset_at(middle) == offset:
+                        lo = middle
+                    else:
+                        hi = middle
+                spans.append(OffsetSpan(start, hi - 1, offset))
+                start, offset = hi, next_offset
+            left = right
+        return [*spans, OffsetSpan(start, end, offset)]
+
+
+@dataclass(frozen=True)
+class Clock:
+    rule: ClockRule | None
+    periods: tuple[OffsetSpan, ...] = ()
+    verified_from: int | None = None
+
+    def spans(self, start: int, end: int) -> list[OffsetSpan]:
+        if start > end:
+            return []
+        result = []
+        cursor = start
+        for period in self.periods:
+            if period.end < cursor:
+                continue
+            if period.start > end:
+                break
+            if cursor < period.start:
+                result.extend(self._rule_spans(cursor, period.start - 1))
+            right = min(period.end, end)
+            result.append(OffsetSpan(max(cursor, period.start), right, period.offset))
+            cursor = right + 1
+        if cursor <= end:
+            result.extend(self._rule_spans(cursor, end))
+        return result
+
+    def _rule_spans(self, start: int, end: int) -> list[OffsetSpan]:
+        if self.rule is None or (self.verified_from is not None and start < self.verified_from):
+            raise ClockUnavailable
+        return self.rule.spans(start, end)
+
+    def offset_at(self, utc: int) -> int:
+        for period in self.periods:
+            if period.start <= utc <= period.end:
+                return period.offset
+        if self.rule is None or (self.verified_from is not None and utc < self.verified_from):
+            raise ClockUnavailable
+        return self.rule.offset_at(utc)
+
+    def to_utc(self, wall: int) -> int:
+        offsets = {period.offset for period in self.periods}
+        if self.rule is not None:
+            offsets.add(self.rule.base)
+            if self.rule.dst != STANDARD:
+                offsets.add(self.rule.base + HOUR)
+        possible = []
+        for offset in offsets:
+            candidate = wall - offset
+            try:
+                actual = self.offset_at(candidate)
+            except ClockUnavailable:
+                continue
+            if offset == actual:
+                possible.append(candidate)
+        if len(possible) != 1:
+            raise ClockUnavailable
+        return possible[0]
+
+    def to_utc_ms(self, wall: int) -> int:
+        seconds, milliseconds = divmod(int(wall), MILLISECONDS_PER_SECOND)
+        return self.to_utc(seconds) * MILLISECONDS_PER_SECOND + milliseconds
+
+    def broker_datetime(self, utc: int) -> datetime:
+        wall = utc + self.offset_at(utc)
+        # A count request supplies one broker wall-clock anchor. The SDK
+        # has no way to choose the first or second occurrence of that hour.
+        self.to_utc(wall)
+        return utc_datetime(wall)
+
+    def fetch_range(
+        self, start: int, end: int,
+        fetch: Callable[[datetime, datetime], Iterable[Row] | None],
+        wall_time: Callable[[Row], int] | None = None,
+    ) -> list[Row] | None:
+        spans = self.spans(start, end)
+        result = []
+        for span in spans:
+            left, right = span.start + span.offset, span.end + span.offset
+            rows = fetch(utc_datetime(left), utc_datetime(right))
+            if rows is None:
+                if len(spans) == 1:
+                    return None
+                raise IncompleteClockRead
+            # Some MT5 builds return the first available bar for a window
+            # entirely before their history.
+            if wall_time is None:
+                result.extend(rows)
+            else:
+                result.extend(row for row in rows if left <= wall_time(row) <= right)
+        return result
+
+
+def parse_rule(name: str) -> ClockRule:
+    base, dst = NAMED_RULES[name]
+    return ClockRule(base * HOUR, dst)
+
+
+def _ny7_offset(utc: int) -> int:
+    ny = utc_datetime(utc).astimezone(_zone("us"))
+    return int(ny.utcoffset().total_seconds()) + NY_TO_FX_DAY
+
+
+def _weekend_readings(times: list[int]) -> list[tuple[int, int]]:
+    readings = []
+    for last, first in zip(times, times[1:]):
+        if first - last <= WEEKEND_GAP:
+            continue
+        close = last + HOUR
+        day = utc_datetime(close).replace(hour=0, minute=0, second=0, microsecond=0)
+        saturday = day - timedelta(days=(day.weekday() - SATURDAY) % 7)
+        if close - int(saturday.timestamp()) > WEEK // 2:
+            saturday += timedelta(days=7)
+        friday = saturday - timedelta(days=1)
+        if friday.month == CHRISTMAS_EVE[0] and friday.day >= CHRISTMAS_EVE[1]:
+            continue
+        if (friday.month, friday.day) == NEW_YEARS_DAY:
+            continue
+        close_edge = close - int(saturday.timestamp())
+        open_edge = first - int(saturday.timestamp()) - 2 * DAY
+        if max(abs(close_edge), abs(open_edge)) > MAX_WEEKEND_EDGE or close_edge < 0 < open_edge:
+            continue
+        ny_close = friday.replace(hour=FX_CLOSE_HOUR, tzinfo=_zone("us"))
+        readings.append((int(ny_close.timestamp()), min(close_edge, 0) or max(open_edge, 0)))
+    return readings[-MAX_WEEKS:]
+
+
+def fit_clock(times: list[int], now: int, live_offset: int) -> Clock | None:
+    readings = _weekend_readings(times)
+    if len(readings) < MIN_WEEKS:
+        return None
+    relative = [(utc, _ny7_offset(utc) + edge) for utc, edge in readings]
+    matches = []
+    for hours in range(MIN_OFFSET_HOURS, MAX_OFFSET_HOURS + 1):
+        for dst in (STANDARD, *DST_ZONES):
+            rule = ClockRule(hours * HOUR, dst)
+            if rule.offset_at(now) != live_offset:
+                continue
+            hits = sum(rule.offset_at(utc) == offset for utc, offset in relative)
+            if hits * PERCENT >= MATCH_PERCENT * len(relative):
+                matches.append((hits, rule))
+    if not matches:
+        return None
+    best, rule = max(matches, key=lambda match: match[0])
+    start = relative[0][0]
+    end = now + FIT_LOOKAHEAD
+    expected = rule.spans(start, end)
+    for hits, candidate in matches:
+        if (best - hits) * PERCENT > TIE_PERCENT * len(relative):
+            continue
+        if candidate.spans(start, end) != expected:
+            return None
+    return Clock(rule, verified_from=start)
