@@ -245,6 +245,7 @@ func symbolsFullTickWant() Tick {
 
 func symbolsFullRateJSON() map[string]any {
 	return map[string]any{
+		"broker_time": 7300,
 		"time":        100,
 		"open":        103.25,
 		"high":        106.25,
@@ -258,6 +259,7 @@ func symbolsFullRateJSON() map[string]any {
 
 func symbolsFullRateWant() Rate {
 	return Rate{
+		BrokerTime: 7300,
 		Time:       100,
 		Open:       103.25,
 		High:       106.25,

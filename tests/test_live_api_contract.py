@@ -362,6 +362,9 @@ def test_rates_ta_returns_bars_and_the_ta_payload(api_client, patch_handler, mon
     assert "rsi14" in body["ta"]
 
     first_bar = captured_payload["bars"][0]
+    assert body["bars"][0]["broker_time"] == _fake_bars(1)[0][0]
+    assert "broker_time" not in first_bar
+    assert first_bar["time"] == body["bars"][0]["time"]
     assert first_bar["volume"] == 100
     assert "tickVolume" not in first_bar
     assert "realVolume" not in first_bar

@@ -111,6 +111,10 @@ def test_history_range_splits_at_dst_and_returns_real_utc(
         assert [row["time_msc"] for row in result.json] == [
             (transition - 60) * 1000 + 123, transition * 1000 + 123,
         ]
+    else:
+        assert [row["broker_time"] for row in result.json] == [
+            transition - 60 + 7200, transition + 10800,
+        ]
     positions = slice(2, 4) if route == "rates" else slice(1, 3)
     bounds = [[int(date.timestamp()) for date in call["args"][positions]] for call in sdk.calls_to(sdk_call)]
     assert bounds == [[transition - 60 + 7200, transition - 1 + 7200],

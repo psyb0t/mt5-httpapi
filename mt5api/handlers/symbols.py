@@ -327,6 +327,7 @@ def get_tick(symbol):
 def _rates_to_dicts(rates, clock):
     return [{
         "time": clock.to_utc(int(r[0])),
+        "broker_time": int(r[0]),
         "open": float(r[1]), "high": float(r[2]),
         "low": float(r[3]), "close": float(r[4]), "tick_volume": int(r[5]),
         "spread": int(r[6]), "real_volume": int(r[7]),

@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.41.0]: 2026-12-15
+
+### Added
+
+- **Candles now include the original MT5 opening time.** Save `broker_time` alongside UTC `time` from `/rates` and `/rates/ta` to check historical conversions later. The Go client exposes `Rate.BrokerTime`. See [OHLCV rates](docs/market-data.md#ohlcv-rates).
+
 ## [v4.40.0]: 2026-12-15
 
 ### Fixed

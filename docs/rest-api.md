@@ -219,7 +219,7 @@ No account logged in: 404 `{"error": "No account logged in"}`.
 
 ### Broker time vs real UTC
 
-MT5 has a notorious timezone gotcha: every timestamp it returns (tick `time`, rate `time`, position `time`, deal `time_msc`, etc.) is the **broker server's wall-clock time**, encoded as a unix integer. Looks like UTC, isn't. RoboForex/FTMO run UTC+3, TeleTrade UTC+2, so a tick captured at real UTC `22:57` reports as unix `01:57` (3h ahead) on RoboForex, `00:57` (2h ahead) on TeleTrade.
+MT5 returns timestamps as integer seconds or milliseconds. On feeds that encode broker wall time, the same event at 12:00 UTC appears as 14:00 on a UTC+2 server. Check historical offsets separately because archived data can follow a different clock.
 
 Set `utc_offset` per terminal in `config.yaml`. `auto` is the recommended value for live terminals:
 
@@ -247,7 +247,7 @@ A fixed offset such as `"3h"` or `"-2h"` still works for brokers with a constant
 
 #### Historical timestamps
 
-Rates, ticks, technical analysis and order/deal history use the broker's clock at each requested instant. The API splits UTC ranges at offset changes before calling MT5, then converts the returned timestamps back to UTC. The response fields still use Unix seconds for `time` and Unix milliseconds for `time_msc`. Daily bars still open at the broker's session boundary, expressed in UTC.
+Rates, ticks, technical analysis and order/deal history use the broker's clock at each requested instant. The API splits UTC ranges at offset changes before calling MT5, then converts the returned timestamps back to UTC. The response fields still use Unix seconds for `time` and Unix milliseconds for `time_msc`. Daily bars still open at the broker's session boundary, expressed in UTC. Each [OHLCV candle](market-data.md#ohlcv-rates) also carries the original MT5 value in `broker_time`.
 
 With `utc_offset: auto`, the API fits a clock rule to up to 52 weekends of hourly FX bars and checks it against the live measured offset. It needs at least 30 usable weekends. Auto covers history from the first weekend used by the fit. Set `broker_clock` to an independently verified rule, or provide verified `offset_periods` for older history or an account that changed its clock. A period overrides the rule inside its UTC bounds.
 

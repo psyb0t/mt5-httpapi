@@ -178,6 +178,7 @@ Timeframes: `M1` `M2` `M3` `M4` `M5` `M6` `M10` `M12` `M15` `M20` `M30` `H1` `H2
 ```json
 {
   "time": 1771128000,
+  "broker_time": 1771135200,
   "open": 0.2962,
   "high": 0.3006,
   "low": 0.2922,
@@ -188,7 +189,12 @@ Timeframes: `M1` `M2` `M3` `M4` `M5` `M6` `M10` `M12` `M15` `M20` `M30` `H1` `H2
 }
 ```
 
-`time` is the candle open time, unix epoch seconds.
+Both `/rates` and the `bars` array in `/rates/ta` include two opening times.
+
+- `time` gives the candle open in UTC Unix seconds. Use it for range queries and comparisons across brokers.
+- `broker_time` preserves the original integer seconds from MT5. Store it alongside `time` to audit historical conversions. The difference `broker_time - time` gives the offset applied to that candle, 7200 seconds in this example.
+
+Keep using UTC for `from` and `to`. The usual [clock coverage requirements](rest-api.md#historical-timestamps) still apply.
 
 Query params (rates):
 

@@ -198,6 +198,7 @@ type Tick struct {
 }
 
 type Rate struct {
+	BrokerTime int64   `json:"broker_time"` // Original MT5 bar open in broker wall-clock seconds.
 	Time       int64   `json:"time"`
 	Open       float64 `json:"open"`
 	High       float64 `json:"high"`
