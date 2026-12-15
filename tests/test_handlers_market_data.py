@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 
 import pytest
 
-import mt5api.mt5client as mt5client
 from mt5api.handlers import symbols as symbols_handler
 
 SYMBOL = "TESTUSD"
@@ -20,6 +19,7 @@ BROKER_OFFSET = 10_800  # a broker three hours ahead of real UTC
 
 @pytest.fixture
 def market(patch_handler, monkeypatch):
+    monkeypatch.setattr("mt5api.broker_clock._offset", 0)
     monkeypatch.setattr(symbols_handler, "_now_utc_seconds", lambda: NOW_UTC)
     return patch_handler(symbols_handler)
 
@@ -347,3 +347,49 @@ def test_without_a_maxbars_from_the_terminal_the_count_is_not_checked(api_client
 
     assert resp.status_code == 200
     assert market.calls_to("copy_rates_from_pos")[0]["args"][3] == TEST_MAXBARS
+
+
+def test_backward_rates_retry_overlap_and_keep_inclusive_anchor(api_client, market, monkeypatch):
+    monkeypatch.setattr("mt5api.broker_clock._offset", BROKER_OFFSET)
+    pages = iter([
+        [_bar_at(WINDOW_TO, BROKER_OFFSET), _bar_at(LATER, BROKER_OFFSET)],
+        [_bar_at(WINDOW_FROM, BROKER_OFFSET), _bar_at(WINDOW_TO, BROKER_OFFSET)],
+    ])
+
+    def read(fn, *args, **kwargs):
+        if fn is symbols_handler.mt5.copy_rates_from:
+            return next(pages)
+        return market(fn, *args, **kwargs)
+
+    monkeypatch.setattr(symbols_handler, "m", read)
+    resp = api_client.get(f"/symbols/{SYMBOL}/rates?from={WINDOW_TO}&count=-2")
+    assert resp.status_code == 200
+    assert [row["time"] for row in resp.get_json()] == [WINDOW_FROM, WINDOW_TO]
+
+
+@pytest.mark.parametrize("stamps", [
+    [WINDOW_TO, LATER], [WINDOW_TO, WINDOW_TO], [WINDOW_TO, WINDOW_FROM],
+    [WINDOW_FROM, WINDOW_FROM + 60, WINDOW_TO], None,
+])
+def test_bad_backward_page_is_not_end_of_history(api_client, market, stamps):
+    market.set("copy_rates_from", None if stamps is None else [_bar_at(s) for s in stamps])
+    market.set("last_error", (-1, "failed"))
+    resp = api_client.get(f"/symbols/{SYMBOL}/rates?from={WINDOW_TO}&count=-2")
+    assert resp.status_code == 502
+    assert len(market.calls_to("copy_rates_from")) == 2
+
+
+def test_backward_before_history_excludes_repeated_future_bar(api_client, market):
+    market.set("copy_rates_from", [_bar_at(LATER)])
+    resp = api_client.get(f"/symbols/{SYMBOL}/rates?from={WINDOW_TO}&count=-2")
+    assert resp.status_code == 200
+    assert resp.get_json() == []
+    assert len(market.calls_to("copy_rates_from")) == 2
+
+
+def test_backward_no_history_is_empty(api_client, market):
+    market.set("copy_rates_from", None)
+    market.set("last_error", (-4, "no history"))
+    resp = api_client.get(f"/symbols/{SYMBOL}/rates?from={WINDOW_TO}&count=-2")
+    assert resp.status_code == 200
+    assert resp.get_json() == []

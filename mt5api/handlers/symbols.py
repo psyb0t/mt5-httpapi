@@ -9,6 +9,7 @@ from flask import jsonify, request
 import MetaTrader5 as mt5
 
 from mt5api import broker_clock, symbol_cache
+from mt5api.clock_rules import IncompleteClockRead
 from mt5api.config import (
     MAX_BARS,
     MAX_BARS_KEY,
@@ -31,6 +32,10 @@ from mt5api.mt5client import (
     to_dict,
     with_mt5,
 )
+
+# One retry lets a terminal finish loading history without holding the SDK lock indefinitely.
+BACKWARD_READ_ATTEMPTS = 2
+SDK_NO_HISTORY = -4  # MetaTrader5 RES_E_NOT_FOUND
 
 TICK_FLAGS_MAP = {
     "ALL": mt5.COPY_TICKS_ALL,
@@ -341,6 +346,38 @@ def _rates_range(clock, symbol, timeframe, start, end):
     )
 
 
+def _backward_rates(clock, symbol, timeframe, anchor, count):
+    """Retry a bad SDK page once. Never expose a candle past the inclusive anchor."""
+    date = clock.broker_datetime(anchor)
+    clamped = None
+    for _ in range(BACKWARD_READ_ATTEMPTS):
+        page = m(mt5.copy_rates_from, symbol, timeframe, date, count)
+        if page is None:
+            error = m(mt5.last_error)
+            if error and error[0] == SDK_NO_HISTORY:
+                return []
+            continue
+
+        rows = list(page)
+        if not rows:
+            return []
+        stamps = [clock.to_utc(int(row[0])) for row in rows]
+        if len(rows) == 1 and stamps[0] > anchor:
+            # Before the first available bar MT5 can repeat that bar.
+            if stamps[0] == clamped:
+                return []
+            clamped = stamps[0]
+            continue
+        if len(rows) <= count and stamps[-1] <= anchor and all(
+            left < right for left, right in zip(stamps, stamps[1:])
+        ):
+            return rows
+
+    log.warning("Invalid backward rates page for %s timeframe=%s anchor=%s count=%s",
+                symbol, timeframe, anchor, count)
+    raise IncompleteClockRead
+
+
 def _fetch_rates(symbol, clock):
     """Resolve a rates query from request.args. Returns (rates, tf_str, err).
 
@@ -426,7 +463,7 @@ def _fetch_rates(symbol, clock):
         else:
             # Backward ending at anchor (inclusive): copy_rates_from natively
             # returns abs_count bars whose time is at-or-before anchor.
-            rates = m(mt5.copy_rates_from, symbol, timeframe, clock.broker_datetime(anchor_utc), abs_count)
+            rates = _backward_rates(clock, symbol, timeframe, anchor_utc, abs_count)
     else:
         # No `from` — last N bars from current bar
         rates = m(mt5.copy_rates_from_pos, symbol, timeframe, 0, abs_count)

@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.41.1]: 2026-12-15
+
+### Fixed
+
+- **Backward candle requests could include a bar after the requested time.** When you supply `from` and a negative `count`, the API checks candle order and timestamps. It retries an invalid page once and returns HTTP 502 if the page is still malformed. See [docs/market-data.md](docs/market-data.md).
+
 ## [v4.41.0]: 2026-12-15
 
 ### Added
