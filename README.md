@@ -223,9 +223,9 @@ My indicators, expert advisors and MQL libraries, most of them free, live on [ps
 
 ## Recommended brokers and prop firms
 
-- [RoboForex](https://my.roboforex.com/en/?a=zswg)
-- [TeleTrade](https://my.teletrade-dj.com/agent_pp.html?agent_pp=26834897)
-- [FTMO](https://join.ftmo.com/uYaZPRmKowRZIKtuXdkE): prop firm with MT4 and MT5 support. Trading accounts use simulated capital.
+- [RoboForex](https://linksosmol.51k.eu/roboforex)
+- [TeleTrade](https://linksosmol.51k.eu/teletrade)
+- [FTMO](https://linksosmol.51k.eu/ftmo): prop firm with MT4 and MT5 support. Trading accounts use simulated capital.
 
 ## Sponsor
 
