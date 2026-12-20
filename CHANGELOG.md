@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.43.0]: 2026-12-20
+
+### Added
+
+- **Push notifications to the MetaTrader mobile app, set from `config.yaml`.** A new `notifications.push` block takes up to 4 MetaQuotes IDs plus the `terminal` (what EAs send with `SendNotification`) and `trade_server` (the broker's deal, order and balance notifications) switches, both on by default. MT5 forgets Tools > Options > Notifications on every restart, so each live API process ticks "Enable Push notifications", enters the IDs and sets both boxes in its terminal's Options dialog after the API starts, after each terminal restart and when a new terminal process appears. A terminal entry's own `notifications` overrides the top-level keys it names, and `notifications: false` turns it off for that terminal. See [docs/installation-and-configuration.md](docs/installation-and-configuration.md#configconfigyaml).
+
 ## [v4.42.1]: 2026-12-20
 
 ### Removed

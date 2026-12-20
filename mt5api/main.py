@@ -121,6 +121,12 @@ def _reapply_webrequest_once():
         webrequest_apply.reapply_in_background(webrequest_apply.gui_settle_seconds(), "api start")
     except Exception:  # noqa: BLE001 - never block startup on an optional feature
         log.exception("Boot WebRequest re-apply could not start")
+    try:
+        from mt5api.chartctl import notifications_apply
+
+        notifications_apply.reapply_in_background(notifications_apply.settle_seconds(), "api start")
+    except Exception:  # noqa: BLE001 - never block startup on an optional feature
+        log.exception("Boot push notifications re-apply could not start")
 
 
 def _background_init():

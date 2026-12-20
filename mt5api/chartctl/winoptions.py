@@ -140,6 +140,7 @@ def _load() -> None:
     user32.GetParent.restype = wintypes.HWND
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetDlgCtrlID.argtypes = [wintypes.HWND]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
     user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -850,41 +851,55 @@ def apply(
     "rejected", "changed", "editor"}. Raises OptionsError; the dialog is never
     left open, and nothing is saved unless every change went through (OK is
     pressed only then)."""
+    main = wait_main_window(pid, wait_window)
+    with _LOCK:
+        sheet = open_options(pid, main)
+        return _session(pid, sheet, add, remove, exact, partial)
+
+
+def wait_main_window(pid: int, wait_window: float) -> int:
+    """The terminal's main window, waiting up to ``wait_window`` seconds for it.
+
+    Call it before taking _LOCK, so a terminal still starting does not hold up
+    this process's other GUI calls."""
     _load()
-    # Waiting for the window happens before the lock, so a terminal still
-    # starting does not hold up this process's other GUI calls.
     main = _wait(lambda: main_window(pid), wait_window, 0.5)
     if not main:
         raise OptionsError(
             "window_not_found", "the terminal has no main window in this Windows session"
         )
-    with _LOCK:
-        if not _user32.IsWindow(main):
-            raise OptionsError("window_not_found", "the terminal's main window closed")
-        if not _user32.IsWindowEnabled(main) or _sheets(pid):
-            raise OptionsError(
-                "terminal_busy",
-                "the terminal is showing a dialog (Options, login or another): "
-                "close it in the VM and try again",
-            )
-        cmd, items = options_command(main)
-        if not cmd:
-            raise OptionsError(
-                "options_command_not_found",
-                "the terminal's menu has no Options command",
-                {"menu": [{"path": "/".join(p), "text": t, "id": i} for p, t, i in items[:150]]},
-            )
-        _post(main, WM_COMMAND, cmd, 0)
-        sheet = _wait(lambda: (_sheets(pid) or [0])[0], 10.0)
-        if not sheet:
-            # A dialog that opens just after the wait would stay open and make
-            # every later call fail as terminal_busy: look once more, cancel it.
-            for late in _wait(lambda: _sheets(pid), 2.0):
-                _press(late, False)
-            raise OptionsError(
-                "options_not_opened", "the Options dialog did not open", {"command": cmd}
-            )
-        return _session(pid, sheet, add, remove, exact, partial)
+    return main
+
+
+def open_options(pid: int, main: int) -> int:
+    """Open Tools > Options and return the dialog. Call with _LOCK held; the
+    caller closes the dialog with _press."""
+    if not _user32.IsWindow(main):
+        raise OptionsError("window_not_found", "the terminal's main window closed")
+    if not _user32.IsWindowEnabled(main) or _sheets(pid):
+        raise OptionsError(
+            "terminal_busy",
+            "the terminal is showing a dialog (Options, login or another): "
+            "close it in the VM and try again",
+        )
+    cmd, items = options_command(main)
+    if not cmd:
+        raise OptionsError(
+            "options_command_not_found",
+            "the terminal's menu has no Options command",
+            {"menu": [{"path": "/".join(p), "text": t, "id": i} for p, t, i in items[:150]]},
+        )
+    _post(main, WM_COMMAND, cmd, 0)
+    sheet = _wait(lambda: (_sheets(pid) or [0])[0], 10.0)
+    if not sheet:
+        # A dialog that opens just after the wait would stay open and make
+        # every later call fail as terminal_busy: look once more, cancel it.
+        for late in _wait(lambda: _sheets(pid), 2.0):
+            _press(late, False)
+        raise OptionsError(
+            "options_not_opened", "the Options dialog did not open", {"command": cmd}
+        )
+    return sheet
 
 
 def _session(pid: int, sheet: int, add, remove, exact, partial) -> dict:

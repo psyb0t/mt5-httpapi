@@ -672,6 +672,14 @@ def _reapply_webrequest_after_restart():
         )
     except Exception:  # noqa: BLE001 - the restart itself succeeded; never fail it here
         log.exception("WebRequest re-apply after restart could not start")
+    try:
+        from mt5api.chartctl import notifications_apply
+
+        notifications_apply.reapply_in_background(
+            notifications_apply.settle_seconds(), "terminal restart"
+        )
+    except Exception:  # noqa: BLE001 - the restart itself succeeded; never fail it here
+        log.exception("Push notifications re-apply after restart could not start")
 
 
 def to_dict(named_tuple, clock=None):

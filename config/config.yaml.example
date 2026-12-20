@@ -70,6 +70,20 @@ disable_terminal_mcp: false
 # docs/installation-and-configuration.md.
 # max_bars: 500000
 
+# Notifications to your phone (opt-in). push: turns on Tools > Options >
+# Notifications in every live terminal, with the MetaQuotes IDs from the
+# MetaTrader mobile app (Settings > Messages, up to 4). terminal: what EAs send
+# with SendNotification; trade_server: deals, orders and balance changes the
+# broker pushes for the account. Both default to true. MT5 forgets these on
+# every restart, so the API sets them in the Options dialog after each start.
+# A terminal entry's own `notifications` overrides the keys it names, and
+# `notifications: false` turns them off for that terminal.
+# notifications:
+#   push:
+#     metaquotes_ids: ["ABCD1234"]
+#     terminal: true
+#     trade_server: true
+
 # Default Strategy Tester timeout. Accepts the same duration strings as
 # utc_offset ("6h", "30m", "3h30m"). POST /backtest can override per job.
 backtest_timeout: "6h"
@@ -178,6 +192,9 @@ accounts:
 #   the dir and any second terminal64.exe exits silently with code 0.)
 # max_bars: optional per-terminal "Max bars in chart", overriding the
 #   top-level max_bars for this terminal only.
+# notifications: optional per-terminal override of the top-level
+#   notifications block. `false` turns notifications off for this terminal;
+#   `push: {metaquotes_ids: [...]}` replaces only the keys it names.
 # vm: optional VM name from vms.yaml. Routes this terminal's API to the
 #   specified VM container. Absent = default (routes to "mt5").
 #   See docs/multi-vm-setup.md for multi-VM setup.

@@ -82,6 +82,7 @@ def _generation_step(state: dict) -> None:
     would kill the freshly started terminal after its dead checks."""
     from mt5api import mt5client
     from mt5api.backtest.handler import RUN_LOCK
+    from mt5api.chartctl import notifications_apply as na
     from mt5api.chartctl import terminal_pid
     from mt5api.chartctl import webrequest_apply as wa
 
@@ -114,6 +115,8 @@ def _generation_step(state: dict) -> None:
                     "the health monitor's dead checks take over")
     if wa.is_stale(generation) and not wa.reapply_pending():
         wa.reapply_in_background(wa.gui_settle_seconds(), "new terminal process")
+    if na.is_stale(generation) and not na.pending():
+        na.reapply_in_background(na.settle_seconds(), "new terminal process")
 
 
 def _generation_loop():

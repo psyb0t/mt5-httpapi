@@ -268,6 +268,108 @@ def max_bars_setting(global_raw, terminal_entry):
     return None, warnings
 
 
+#: config.yaml key, top level and per terminal, for the terminal's notification
+#: settings. Each channel is a key under it; push is the only one so far.
+NOTIFICATIONS_KEY = "notifications"
+PUSH_KEY = "push"
+PUSH_IDS_FIELD = "metaquotes_ids"
+#: "Notifications from the local terminal": what EAs and alerts send with
+#: SendNotification.
+PUSH_TERMINAL_FIELD = "terminal"
+#: "Notifications from the trade server": the broker pushes deals, orders and
+#: balance changes of the account itself, also while the terminal is down.
+PUSH_TRADE_SERVER_FIELD = "trade_server"
+#: The MT5 manual (Tools > Options > Notifications) allows up to four
+#: MetaQuotes IDs, separated by commas.
+PUSH_MAX_IDS = 4
+_PUSH_ID_RE = re.compile(r"[A-Za-z0-9]{4,32}")
+
+
+def _push_ids(raw) -> tuple[list[str], list[str]]:
+    """The MetaQuotes IDs of a push block as (ids, warnings). A list or one
+    comma-separated string; an ID that is not 4 to 32 letters and digits is
+    dropped, and so is any past the fourth."""
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    if not isinstance(raw, list):
+        return [], [f"{NOTIFICATIONS_KEY}.{PUSH_KEY}.{PUSH_IDS_FIELD} is not a list; ignored"]
+    ids: list[str] = []
+    warnings: list[str] = []
+    for item in raw:
+        text = str(item).strip() if isinstance(item, (str, int)) else ""
+        if not _PUSH_ID_RE.fullmatch(text):
+            warnings.append(f"MetaQuotes ID {item!r} is not 4 to 32 letters and digits; ignored")
+            continue
+        if text in ids:
+            continue
+        ids.append(text)
+    if len(ids) > PUSH_MAX_IDS:
+        warnings.append(
+            f"MT5 takes at most {PUSH_MAX_IDS} MetaQuotes IDs; "
+            f"only the first {PUSH_MAX_IDS} are used"
+        )
+        ids = ids[:PUSH_MAX_IDS]
+    return ids, warnings
+
+
+def _push_block(notifications_raw):
+    """The push block of a notifications block: a mapping, False when push is
+    turned off, or None when it is not set."""
+    if notifications_raw is False:
+        return False
+    if not isinstance(notifications_raw, dict):
+        return None
+    push = notifications_raw.get(PUSH_KEY)
+    if push is False:
+        return False
+    if isinstance(push, dict):
+        return push
+    return None
+
+
+def push_notifications_setting(global_raw, terminal_entry):
+    """This terminal's push notification settings as (setting, warnings).
+
+    setting is None when push is off for this terminal, else
+    {"metaquotes_ids": [...], "terminal": bool, "trade_server": bool}.
+    The top-level ``notifications.push`` block applies to every terminal. A
+    terminal's own ``notifications: false`` or ``notifications.push: false``
+    turns it off there, and a terminal's ``notifications.push`` mapping
+    overrides the top-level keys it names. Push needs at least one valid ID;
+    both sources default to on. A malformed block is reported and treated as
+    unset, so a typo never stops a boot."""
+    warnings: list[str] = []
+    top = _push_block(global_raw)
+    own = None
+    if isinstance(terminal_entry, dict):
+        own = _push_block(terminal_entry.get(NOTIFICATIONS_KEY))
+    if own is False:
+        return None, warnings
+    merged = dict(top) if isinstance(top, dict) else {}
+    if isinstance(own, dict):
+        merged.update(own)
+    if not merged:
+        return None, warnings
+    ids, id_warnings = _push_ids(merged.get(PUSH_IDS_FIELD))
+    warnings.extend(id_warnings)
+    if not ids:
+        warnings.append(
+            f"{NOTIFICATIONS_KEY}.{PUSH_KEY} has no valid MetaQuotes ID; push stays off"
+        )
+        return None, warnings
+    setting = {PUSH_IDS_FIELD: ids}
+    for field in (PUSH_TERMINAL_FIELD, PUSH_TRADE_SERVER_FIELD):
+        value = merged.get(field, True)
+        if not isinstance(value, bool):
+            warnings.append(
+                f"{NOTIFICATIONS_KEY}.{PUSH_KEY}.{field}={value!r} is not true or false; "
+                "using true"
+            )
+            value = True
+        setting[field] = value
+    return setting, warnings
+
+
 def terminal_dir_candidates(brokers_dir, broker, account="", instance=DEFAULT_INSTANCE):
     candidates = []
     normalized_instance = normalize_instance(instance)
@@ -786,6 +888,16 @@ MAX_BARS, _max_bars_warnings = max_bars_setting(
     _terminal_config,
 )
 for _warning in _max_bars_warnings:
+    _setting_warning("%s", _warning)
+
+# Push notification settings for this terminal (None: off). MT5 keeps them only
+# until the terminal restarts, so mt5api.chartctl.notifications_apply sets them
+# in the Options dialog after every start.
+PUSH_NOTIFICATIONS, _push_warnings = push_notifications_setting(
+    load_yaml_config().get(NOTIFICATIONS_KEY),
+    _terminal_config,
+)
+for _warning in _push_warnings:
     _setting_warning("%s", _warning)
 
 IDENTITY = make_identity(BROKER, ACCOUNT, INSTANCE)
