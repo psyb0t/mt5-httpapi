@@ -197,43 +197,6 @@ def max_bars_setting(global_raw, terminal_entry):
     return None, warnings
 
 
-#: config.yaml block with the MQL5.community account every terminal signs in with.
-MQL5_KEY = "mql5"
-MQL5_LOGIN_FIELD = "login"
-MQL5_PASSWORD_FIELD = "password"
-#: A line break in a value would end it and start a new key in mt5start.ini.
-_INI_LINE_BREAK = re.compile(r"[\r\n]")
-
-
-def _mql5_field(block, field):
-    """A mql5: field as text, or None when it is missing, empty or not text."""
-    value = block.get(field)
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
-        return None
-    text = str(value).strip()
-    return text or None
-
-
-def mql5_login_setting(raw):
-    """The MQL5.community account for mt5start.ini as ((login, password),
-    warnings), or (None, warnings) when none is set. MT5 reads it from the
-    MQL5Login and MQL5Password keys of the startup config's [Common] section
-    (terminal manual, "Platform Start"). An incomplete or unsafe block is
-    reported and skipped, so a typo never stops a boot. Warnings never carry
-    the login or the password."""
-    if raw is None:
-        return None, []
-    if not isinstance(raw, dict):
-        return None, [f"{MQL5_KEY} must be a mapping with login and password; ignored"]
-    login = _mql5_field(raw, MQL5_LOGIN_FIELD)
-    password = _mql5_field(raw, MQL5_PASSWORD_FIELD)
-    if login is None or password is None:
-        return None, [f"{MQL5_KEY} needs both login and password as text; ignored"]
-    if _INI_LINE_BREAK.search(login) or _INI_LINE_BREAK.search(password):
-        return None, [f"{MQL5_KEY} login and password must be one line each; ignored"]
-    return (login, password), []
-
-
 #: Compose profiles of the optional signal copier services (docker-compose.yml.j2).
 SIGNALS_PROFILE = "signals"
 TELEGRAM_PROFILE = "telegram"
@@ -682,13 +645,6 @@ def main():
             ini += f"Login={creds['login']}\n"
             ini += f"Server={creds['server']}\n"
             ini += f"Password={creds['password']}\n"
-        # mt5start.ini is hidden from the file API (SEC2), so the community
-        # password is as private here as the broker password above it.
-        community, community_warnings = mql5_login_setting(cfg.get(MQL5_KEY))
-        for warning in community_warnings:
-            print(f"WARN: {batch_safe(warning)}", file=sys.stderr)
-        if community is not None:
-            ini += f"MQL5Login={community[0]}\nMQL5Password={community[1]}\n"
         ini += "KeepPrivate=0\nAutoTrading=1\nNewsEnable=0\n"
         ini += "[Experts]\nAllowLiveTrading=1\nAllowDllImport=1\nEnabled=1\n"
         ini += "[Email]\nEnable=0\n"

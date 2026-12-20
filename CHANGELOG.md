@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.42.1]: 2026-12-20
+
+### Removed
+
+- **The `mql5:` block from v4.42.0 is gone.** MT5 reads `MQL5Login` and `MQL5Password` from the startup config but does not sign the terminal in to MQL5.community with them. The terminal shows the username and stays signed out, then MT5 strips both keys from `mt5start.ini`. `config_helper.py write_ini` no longer writes them, and a leftover `mql5:` block in `config.yaml` is ignored.
+
 ## [v4.42.0]: 2026-12-20
 
 ### Added
