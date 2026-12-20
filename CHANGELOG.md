@@ -6,6 +6,16 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.42.0]: 2026-12-20
+
+### Added
+
+- **Terminals can sign in to MQL5.community at launch.** Add an optional `mql5:` block with `login` and `password` to `config.yaml`, and every terminal starts signed in to that mql5.com account, which Market purchases, Signals subscriptions and the community chat need. An incomplete block is ignored with a warning and the boot goes on. See [docs/installation-and-configuration.md](docs/installation-and-configuration.md).
+
+### Changed
+
+- The README's broker sign-up links for FTMO, TeleTrade and RoboForex now use short referral links.
+
 ## [v4.41.1]: 2026-12-15
 
 ### Fixed

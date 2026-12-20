@@ -141,6 +141,15 @@ telegram:
 # The base packages pinned in requirements-api.txt are always installed.
 requirements: []
 
+# MQL5.community account every terminal signs in with at launch (Market
+# purchases, Signals subscriptions, the community chat). Optional; leave it out
+# to start the terminals signed out. Written as MQL5Login and MQL5Password into
+# each terminal's mt5start.ini, which the file API never serves. A block
+# without both values is ignored with a warning.
+# mql5:
+#   login: "your-mql5-username"
+#   password: "change-me"
+
 # MT5 broker accounts. Structure: accounts.<broker>.<account_name>
 # broker must match the name used in terminals[] below and in mt5setup-<broker>.exe
 accounts:
