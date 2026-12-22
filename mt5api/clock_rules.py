@@ -32,6 +32,8 @@ WEEKEND_GAP = 40 * HOUR
 MAX_WEEKEND_EDGE = 12 * HOUR
 MIN_WEEKS = 30
 MAX_WEEKS = 52
+# Older weekends, read only to break a tie between rules on the last MAX_WEEKS.
+MAX_TIE_BREAK_WEEKS = 4 * MAX_WEEKS
 MATCH_PERCENT = 80
 TIE_PERCENT = 2
 PERCENT = 100
@@ -237,32 +239,52 @@ def _weekend_readings(times: list[int]) -> list[tuple[int, int]]:
             continue
         ny_close = friday.replace(hour=FX_CLOSE_HOUR, tzinfo=_zone("us"))
         readings.append((int(ny_close.timestamp()), min(close_edge, 0) or max(open_edge, 0)))
-    return readings[-MAX_WEEKS:]
+    return readings[-MAX_TIE_BREAK_WEEKS:]
+
+
+def _relative(readings: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    return [(utc, _ny7_offset(utc) + edge) for utc, edge in readings]
+
+
+def _hits(rule: ClockRule, readings: list[tuple[int, int]]) -> int:
+    return sum(rule.offset_at(utc) == offset for utc, offset in readings)
+
+
+def _leaders(rules: list[ClockRule], readings: list[tuple[int, int]]) -> list[ClockRule]:
+    """The rules within TIE_PERCENT of the best one, best first."""
+    scored = sorted(((_hits(rule, readings), rule) for rule in rules),
+                    key=lambda match: match[0], reverse=True)
+    best = scored[0][0]
+    return [rule for hits, rule in scored
+            if (best - hits) * PERCENT <= TIE_PERCENT * len(readings)]
+
+
+def _agree(rules: list[ClockRule], start: int, end: int) -> bool:
+    expected = rules[0].spans(start, end)
+    return all(rule.spans(start, end) == expected for rule in rules[1:])
 
 
 def fit_clock(times: list[int], now: int, live_offset: int) -> Clock | None:
-    readings = _weekend_readings(times)
+    history = _weekend_readings(times)
+    readings = history[-MAX_WEEKS:]
     if len(readings) < MIN_WEEKS:
         return None
-    relative = [(utc, _ny7_offset(utc) + edge) for utc, edge in readings]
+    relative = _relative(readings)
     matches = []
     for hours in range(MIN_OFFSET_HOURS, MAX_OFFSET_HOURS + 1):
         for dst in (STANDARD, *DST_ZONES):
             rule = ClockRule(hours * HOUR, dst)
             if rule.offset_at(now) != live_offset:
                 continue
-            hits = sum(rule.offset_at(utc) == offset for utc, offset in relative)
-            if hits * PERCENT >= MATCH_PERCENT * len(relative):
-                matches.append((hits, rule))
+            if _hits(rule, relative) * PERCENT >= MATCH_PERCENT * len(relative):
+                matches.append(rule)
     if not matches:
         return None
-    best, rule = max(matches, key=lambda match: match[0])
     start = relative[0][0]
     end = now + FIT_LOOKAHEAD
-    expected = rule.spans(start, end)
-    for hits, candidate in matches:
-        if (best - hits) * PERCENT > TIE_PERCENT * len(relative):
-            continue
-        if candidate.spans(start, end) != expected:
+    leaders = _leaders(matches, relative)
+    if not _agree(leaders, start, end):
+        leaders = _leaders(leaders, _relative(history))
+        if not _agree(leaders, start, end):
             return None
-    return Clock(rule, verified_from=start)
+    return Clock(leaders[0], verified_from=start)

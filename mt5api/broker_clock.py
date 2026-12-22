@@ -85,7 +85,8 @@ RETRY_INTERVAL_SECONDS = 60
 REFERENCE_TIMEOUT_SECONDS = 3
 STATE_BASENAME = "broker_utc_offset.json"
 FX_REFERENCE_PREFIXES = MEASURE_SYMBOL_PREFIXES[:3]
-FIT_HISTORY_BARS = 400 * DAY // HOUR
+# Four years and a margin, so a tie on the last year has older weekends to use.
+FIT_HISTORY_BARS = 1500 * DAY // HOUR
 
 MODE_STATIC = "static"
 MODE_AUTO = "auto"

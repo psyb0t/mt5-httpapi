@@ -6,6 +6,13 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.43.1]: 2026-12-22
+
+### Fixed
+
+- **`utc_offset: auto` now uses older history when the last year cannot tell US and European clocks apart.** On a terminal where both rules matched recent weekends about equally well, no clock was fitted, so ticks, rates and order and deal history answered 409 `BROKER_CLOCK_UNAVAILABLE` until `broker_clock` was set by hand. Older weekends, from up to four years of history, now break the tie. See [docs/rest-api.md](docs/rest-api.md#historical-timestamps).
+- **`make status` no longer passes symbols, rates and ticks checks on an error reply.** It counted the two fields of an error object as two rows. Anything other than a list now fails the check.
+
 ## [v4.43.0]: 2026-12-20
 
 ### Added

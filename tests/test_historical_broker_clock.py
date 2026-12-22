@@ -14,6 +14,10 @@ def stamp(value):
     return int(datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp())
 
 
+def utc_date(value):
+    return datetime.fromtimestamp(value, timezone.utc).date().isoformat()
+
+
 def _bar_at(utc, offset):
     return (utc + offset, 1.1, 1.2, 1.0, 1.15, 100, 1, 1000)
 
@@ -90,6 +94,35 @@ def test_fx_weekends_distinguish_us_and_european_clock_rules(name):
     assert result is not None
     assert result.rule == parse_rule(name)
     assert fit_clock(inferred[-20:], stamp("2024-12-30T00:00:00"), 7200) is None
+
+
+def _eu_broker_weekends(weeks, us_style_fridays):
+    """Friday close and Sunday open times for an EU-DST broker."""
+    times = []
+    first = stamp("2023-01-06T00:00:00")
+    for week in range(weeks):
+        friday = first + week * 7 * 86400
+        saturday = friday + 86400
+        us_offset = ClockRule(7200, "us").offset_at(friday)
+        offset = ClockRule(7200, "eu").offset_at(friday)
+        if utc_date(friday) in us_style_fridays:
+            offset = us_offset
+        edge = offset - us_offset
+        times.extend((saturday - 3600 + min(edge, 0), saturday + 2 * 86400 + max(edge, 0)))
+    return times
+
+
+def test_older_weekends_break_a_tie_between_us_and_european_clock_rules():
+    # Two of the four weekends that separate US and EU rules in the last year
+    # follow each rule, so only older history can tell them apart.
+    times = _eu_broker_weekends(208, {"2026-03-13", "2026-10-30"})
+    now = stamp("2026-12-30T00:00:00")
+
+    result = fit_clock(times, now, 7200)
+
+    assert result is not None
+    assert result.rule == parse_rule("eu_dst")
+    assert fit_clock(times[-104:], now, 7200) is None
 
 
 @pytest.mark.parametrize("route,sdk_call,make_row", [

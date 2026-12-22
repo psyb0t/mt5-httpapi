@@ -164,6 +164,28 @@ def test_a_timed_out_request_fails_one_check_and_the_rest_still_run(stub_api, re
     assert result.returncode == 1
 
 
+def test_an_error_reply_is_not_counted_as_rows(stub_api, repo_copy, monkeypatch):
+    answer = _answer
+
+    def refuse_history(path: str, query: str) -> tuple[int, object]:
+        if "/rates" not in path and "/ticks" not in path:
+            return answer(path, query)
+        if _bad_query(query):
+            return 400, {"error": "bad query"}
+        return 409, {"error": "clock unknown", "code": "BROKER_CLOCK_UNAVAILABLE"}
+
+    monkeypatch.setitem(globals(), "_answer", refuse_history)
+
+    result = _run_status(repo_copy, stub_api)
+
+    passed = [line for line in result.stdout.splitlines()
+              if line.startswith("  PASS") and ("rates" in line or "ticks" in line)]
+    assert not [line for line in passed if "returns 400" not in line], result.stdout
+    assert "FAIL  GET rates count=0" in result.stdout, result.stdout
+    assert "FAIL  GET ticks from+to" in result.stdout, result.stdout
+    assert result.returncode != 0
+
+
 def test_no_check_anchors_rates_at_the_epoch(stub_api, repo_copy):
     _run_status(repo_copy, stub_api)
 

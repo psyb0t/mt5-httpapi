@@ -67,6 +67,12 @@ api() {
     fi
 }
 
+# Rows in a JSON array reply. Anything else (an error object, no reply) is -1,
+# so no check can take it for data or for an empty list.
+count_rows() {
+    echo "$1" | python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d) if isinstance(d, list) else -1)" 2>/dev/null || echo -1
+}
+
 api_status() {
     local method="$1" path="$2"
     if [ -n "$AUTH" ]; then
@@ -145,7 +151,7 @@ echo ""
 echo "--- Symbols ---"
 
 SYMS=$(api GET /symbols)
-SYM_COUNT=$(echo "$SYMS" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+SYM_COUNT=$(count_rows "$SYMS")
 [ "$SYM_COUNT" -gt 0 ] &&
     pass "GET /symbols returns ${SYM_COUNT} symbols" ||
     fail "GET /symbols" "empty list"
@@ -178,14 +184,14 @@ echo "--- Rates ---"
 
 # Default: last 100 M1 bars
 RATES=$(api GET "/symbols/${TEST_SYM}/rates")
-R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES")
 [ "$R_COUNT" -gt 0 ] &&
     pass "GET rates default returns ${R_COUNT} bars" ||
     fail "GET rates default" "empty"
 
 # Positive count
 RATES=$(api GET "/symbols/${TEST_SYM}/rates?timeframe=H1&count=10")
-R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES")
 [ "$R_COUNT" -le 10 ] && [ "$R_COUNT" -gt 0 ] &&
     pass "GET rates count=10 returns ${R_COUNT} bars" ||
     fail "GET rates count=10" "got $R_COUNT"
@@ -194,14 +200,14 @@ R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.s
 NOW=$(date -u +%s)
 WEEK_AGO=$((NOW - 604800))
 RATES=$(api GET "/symbols/${TEST_SYM}/rates?timeframe=H1&from=${WEEK_AGO}&count=5")
-R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES")
 [ "$R_COUNT" -gt 0 ] &&
     pass "GET rates from=week_ago count=5 returns ${R_COUNT} bars" ||
     fail "GET rates from+count forward" "empty"
 
 # Negative count (backward from timestamp)
 RATES_JSON=$(api GET "/symbols/${TEST_SYM}/rates?timeframe=H1&from=${NOW}&count=-10")
-R_COUNT=$(echo "$RATES_JSON" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES_JSON")
 [ "$R_COUNT" -gt 0 ] && [ "$R_COUNT" -le 10 ] &&
     pass "GET rates count=-10 returns ${R_COUNT} bars backward" ||
     fail "GET rates count=-10" "got $R_COUNT"
@@ -221,7 +227,7 @@ fi
 
 # Count=0 returns empty
 RATES=$(api GET "/symbols/${TEST_SYM}/rates?timeframe=H1&count=0")
-R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES")
 [ "$R_COUNT" -eq 0 ] &&
     pass "GET rates count=0 returns empty" ||
     fail "GET rates count=0" "got $R_COUNT"
@@ -233,7 +239,7 @@ R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.s
 # Range mode: from+to
 DAY_AGO=$((NOW - 86400))
 RATES=$(api GET "/symbols/${TEST_SYM}/rates?timeframe=H1&from=${DAY_AGO}&to=${NOW}")
-R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES")
 [ "$R_COUNT" -gt 0 ] &&
     pass "GET rates from+to range returns ${R_COUNT} bars" ||
     fail "GET rates from+to" "empty"
@@ -254,7 +260,7 @@ CODE=$(api_status GET "/symbols/${TEST_SYM}/rates?timeframe=H1&to=${NOW}")
 DT_FROM=$(date -u -d "@${DAY_AGO}" +%Y_%m_%d_%H_%M_%S)
 DT_TO=$(date -u -d "@${NOW}" +%Y_%m_%d_%H_%M_%S)
 RATES=$(api GET "/symbols/${TEST_SYM}/rates?timeframe=H1&from=${DT_FROM}&to=${DT_TO}")
-R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES")
 [ "$R_COUNT" -gt 0 ] &&
     pass "GET rates Y_M_D_H_M_S range returns ${R_COUNT} bars" ||
     fail "GET rates Y_M_D_H_M_S range" "empty"
@@ -262,7 +268,7 @@ R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.s
 # Date-only: YYYY_MM_DD (midnight UTC)
 D_FROM=$(date -u -d "@${DAY_AGO}" +%Y_%m_%d)
 RATES=$(api GET "/symbols/${TEST_SYM}/rates?timeframe=H1&from=${D_FROM}&count=10")
-R_COUNT=$(echo "$RATES" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+R_COUNT=$(count_rows "$RATES")
 [ "$R_COUNT" -gt 0 ] &&
     pass "GET rates Y_M_D date-only anchor returns ${R_COUNT} bars" ||
     fail "GET rates Y_M_D anchor" "empty"
@@ -284,21 +290,21 @@ echo ""
 echo "--- Ticks ---"
 
 TICKS=$(api GET "/symbols/${TEST_SYM}/ticks?count=5")
-T_COUNT=$(echo "$TICKS" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+T_COUNT=$(count_rows "$TICKS")
 [ "$T_COUNT" -gt 0 ] &&
     pass "GET ticks count=5 returns ${T_COUNT} ticks" ||
     fail "GET ticks count=5" "empty"
 
 # Forward from timestamp
 TICKS=$(api GET "/symbols/${TEST_SYM}/ticks?from=${WEEK_AGO}&count=5")
-T_COUNT=$(echo "$TICKS" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+T_COUNT=$(count_rows "$TICKS")
 [ "$T_COUNT" -gt 0 ] &&
     pass "GET ticks from+count forward returns ${T_COUNT}" ||
     fail "GET ticks from+count forward" "empty"
 
 # Negative count backward (anchor from the latest tick we just fetched)
 TICKS_BK=$(api GET "/symbols/${TEST_SYM}/ticks?from=${WEEK_AGO}&count=-5")
-T_BK_COUNT=$(echo "$TICKS_BK" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+T_BK_COUNT=$(count_rows "$TICKS_BK")
 [ "$T_BK_COUNT" -gt 0 ] && [ "$T_BK_COUNT" -le 5 ] &&
     pass "GET ticks count=-5 returns ${T_BK_COUNT} ticks backward" ||
     fail "GET ticks count=-5" "got $T_BK_COUNT"
@@ -306,7 +312,7 @@ T_BK_COUNT=$(echo "$TICKS_BK" | python3 -c "import sys,json; print(len(json.load
 # Range mode: from+to (small window so we don't drown in ticks)
 HOUR_AGO=$((NOW - 3600))
 TICKS=$(api GET "/symbols/${TEST_SYM}/ticks?from=${HOUR_AGO}&to=${NOW}")
-T_COUNT=$(echo "$TICKS" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))" 2>/dev/null || echo 0)
+T_COUNT=$(count_rows "$TICKS")
 [ "$T_COUNT" -ge 0 ] &&
     pass "GET ticks from+to range returns ${T_COUNT} ticks" ||
     fail "GET ticks from+to" "got $T_COUNT"
