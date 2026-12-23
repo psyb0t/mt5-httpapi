@@ -251,7 +251,7 @@ Rates, ticks, technical analysis and order/deal history use the broker's clock a
 
 With `utc_offset: auto`, the API fits a clock rule to up to 52 weekends of hourly FX bars and checks it against the live measured offset. It needs at least 30 usable weekends. Only a few weekends a year tell the US and European clock rules apart, so when two rules tie on the last year, the API compares them again over up to 208 weekends of history. Auto covers history from the first weekend of the last year used by the fit. Set `broker_clock` to an independently verified rule, or provide verified `offset_periods` for older history or an account that changed its clock. A period overrides the rule inside its UTC bounds.
 
-If the clock is unknown for the requested period, or a returned wall-clock time falls in a repeated hour that cannot be resolved, the API returns HTTP 409 with `BROKER_CLOCK_UNAVAILABLE`. If MT5 fails one part of a split range, the API returns HTTP 502.
+When a broker's clock goes back, one hour of its wall time repeats. A request may start or end inside that hour. If the clock is unknown for the requested period, or a returned tick, candle or trade falls in the repeated hour and could mean two different times, the API returns HTTP 409 with `BROKER_CLOCK_UNAVAILABLE`. If MT5 fails one part of a split range, the API returns HTTP 502.
 
 `GET /terminal` reports the live measurement in `broker_utc_offset_seconds`, `broker_utc_offset_status`, `broker_utc_offset_measured_at` and `broker_utc_offset_error`. The fitted or configured historical rule appears in `broker_clock_rule` as its standard offset and DST region. `broker_clock_verified_from` is the earliest supported instant for an automatic fit. Live trading operations use the current offset.
 

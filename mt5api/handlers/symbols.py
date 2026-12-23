@@ -348,7 +348,7 @@ def _rates_range(clock, symbol, timeframe, start, end):
 
 def _backward_rates(clock, symbol, timeframe, anchor, count):
     """Retry a bad SDK page once. Never expose a candle past the inclusive anchor."""
-    date = clock.broker_datetime(anchor)
+    date = clock.backward_anchor(anchor)
     clamped = None
     for _ in range(BACKWARD_READ_ATTEMPTS):
         page = m(mt5.copy_rates_from, symbol, timeframe, date, count)
@@ -672,7 +672,8 @@ def get_ticks(symbol):
             # Forward from anchor (inclusive). Unlike copy_rates_from,
             # copy_ticks_from natively goes FORWARD: returns abs_count ticks
             # whose time is at-or-after the anchor.
-            ticks = m(mt5.copy_ticks_from, symbol, clock.broker_datetime(anchor_utc), abs_count, flags)
+            date = clock.forward_anchor(anchor_utc)
+            ticks = m(mt5.copy_ticks_from, symbol, date, abs_count, flags)
         else:
             ticks = _ticks_backward(clock, symbol, anchor_utc, abs_count, flags)
     else:

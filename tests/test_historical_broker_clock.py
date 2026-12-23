@@ -5,7 +5,14 @@ from datetime import datetime, timezone
 import pytest
 
 from mt5api import broker_clock
-from mt5api.clock_rules import Clock, ClockRule, ClockUnavailable, fit_clock, parse_rule
+from mt5api.clock_rules import (
+    Clock,
+    ClockRule,
+    ClockUnavailable,
+    OffsetSpan,
+    fit_clock,
+    parse_rule,
+)
 from mt5api.config import parse_clock_config
 from mt5api.handlers import symbols
 
@@ -46,8 +53,121 @@ def test_backward_clock_change_can_repeat_a_wall_clock_timestamp():
     transition = stamp("2024-10-27T01:00:00")
     with pytest.raises(ClockUnavailable):
         clock.to_utc(transition + 7200)
-    with pytest.raises(ClockUnavailable):
-        clock.broker_datetime(transition)
+
+
+HOUR = 3600
+HALF_HOUR = HOUR // 2
+# The first UTC second after each clock goes back, and its offset from then on.
+CLOCKS_GOING_BACK = [
+    ("ny7", "2024-11-03T06:00:00", 7200),
+    ("eu_dst", "2024-10-27T01:00:00", 7200),
+    ("uk", "2024-10-27T01:00:00", 0),
+    ("us_eastern", "2024-11-03T06:00:00", -18000),
+    ("sydney", "2024-04-06T16:00:00", 36000),
+]
+
+
+@pytest.mark.parametrize("name,switch,offset", CLOCKS_GOING_BACK)
+def test_anchors_in_a_repeated_hour_cover_every_row_on_their_side(name, switch, offset):
+    clock = Clock(parse_rule(name))
+    transition = stamp(switch)
+    repeated = transition + offset
+
+    def forward(utc):
+        return int(clock.forward_anchor(utc).timestamp())
+
+    def backward(utc):
+        return int(clock.backward_anchor(utc).timestamp())
+
+    assert forward(transition - HALF_HOUR) == repeated
+    assert forward(transition + HALF_HOUR) == repeated + HALF_HOUR
+    assert backward(transition - HALF_HOUR) == repeated + HALF_HOUR
+    assert backward(transition + HALF_HOUR) == repeated + HOUR - 1
+    for anchor in (forward, backward):
+        assert anchor(transition - HOUR - 1) == repeated - 1
+        assert anchor(transition + HOUR) == repeated + HOUR
+
+
+@pytest.mark.parametrize("name,switch,offset", [
+    ("ny7", "2024-03-10T07:00:00", 7200),
+    ("eu_dst", "2024-03-31T01:00:00", 7200),
+    ("uk", "2024-03-31T01:00:00", 0),
+    ("us_eastern", "2024-03-10T07:00:00", -18000),
+    ("sydney", "2024-10-05T16:00:00", 36000),
+])
+def test_anchors_follow_the_clock_when_it_goes_forward(name, switch, offset):
+    clock = Clock(parse_rule(name))
+    transition = stamp(switch)
+    for anchor in (clock.forward_anchor, clock.backward_anchor):
+        assert int(anchor(transition - 1).timestamp()) == transition - 1 + offset
+        assert int(anchor(transition).timestamp()) == transition + offset + HOUR
+
+
+def test_an_anchor_at_the_edge_of_a_configured_period_needs_no_clock_beyond_it():
+    start, end = stamp("2024-01-01T00:00:00"), stamp("2024-02-01T00:00:00") - 1
+    clock = Clock(None, (OffsetSpan(start, end, 7200),))
+    for anchor in (clock.forward_anchor, clock.backward_anchor):
+        assert int(anchor(start).timestamp()) == start + 7200
+        assert int(anchor(end).timestamp()) == end + 7200
+
+
+@pytest.mark.parametrize("name,switch,offset", CLOCKS_GOING_BACK)
+@pytest.mark.parametrize("from_transition", [-HOUR, -HALF_HOUR, 0, HALF_HOUR])
+def test_the_next_tick_after_an_empty_repeated_hour_is_returned(
+    api_client, patch_handler, monkeypatch, name, switch, offset, from_transition,
+):
+    clock = Clock(parse_rule(name))
+    transition = stamp(switch)
+    monkeypatch.setattr(broker_clock, "historical_clock", lambda: clock)
+    sdk = patch_handler(symbols)
+    following = transition + 17 * HOUR
+    sdk.set("copy_ticks_from", [_tick_at(following, offset)])
+
+    result = api_client.get(f"/symbols/TESTUSD/ticks?from={transition + from_transition}&count=1")
+
+    assert result.status_code == 200
+    assert [row["time"] for row in result.json] == [following]
+
+
+@pytest.mark.parametrize("name,switch,offset", CLOCKS_GOING_BACK)
+@pytest.mark.parametrize("from_transition", [-HALF_HOUR, HALF_HOUR])
+def test_the_last_candle_before_an_empty_repeated_hour_is_returned(
+    api_client, patch_handler, monkeypatch, name, switch, offset, from_transition,
+):
+    clock = Clock(parse_rule(name))
+    transition = stamp(switch)
+    monkeypatch.setattr(broker_clock, "historical_clock", lambda: clock)
+    sdk = patch_handler(symbols)
+    previous = transition - 30 * HOUR
+    sdk.set("copy_rates_from", [_bar_at(previous, offset + HOUR)])
+
+    result = api_client.get(
+        f"/symbols/TESTUSD/rates?timeframe=H1&from={transition + from_transition}&count=-1"
+    )
+
+    assert result.status_code == 200
+    assert [row["time"] for row in result.json] == [previous]
+
+
+@pytest.mark.parametrize("name,switch,offset", CLOCKS_GOING_BACK)
+@pytest.mark.parametrize("route,sdk_call,make_row,count", [
+    ("ticks", "copy_ticks_from", _tick_at, 1),
+    ("rates", "copy_rates_from", _bar_at, -1),
+])
+def test_a_row_inside_the_repeated_hour_is_still_refused(
+    api_client, patch_handler, monkeypatch, name, switch, offset, route, sdk_call, make_row, count,
+):
+    clock = Clock(parse_rule(name))
+    transition = stamp(switch)
+    monkeypatch.setattr(broker_clock, "historical_clock", lambda: clock)
+    sdk = patch_handler(symbols)
+    sdk.set(sdk_call, [make_row(transition + HALF_HOUR, offset)])
+
+    result = api_client.get(f"/symbols/TESTUSD/{route}?from={transition + HALF_HOUR}&count={count}")
+
+    assert result.status_code == 409
+    assert result.json["code"] == "BROKER_CLOCK_UNAVAILABLE"
+    assert sdk.calls_to(sdk_call)
 
 
 def test_explicit_clock_periods_cover_only_the_configured_utc_interval():

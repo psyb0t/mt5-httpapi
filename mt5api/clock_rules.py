@@ -155,7 +155,8 @@ class Clock:
             raise ClockUnavailable
         return self.rule.offset_at(utc)
 
-    def to_utc(self, wall: int) -> int:
+    def _instants(self, wall: int) -> list[int]:
+        """Every UTC second the broker's clock showed as wall, oldest first."""
         offsets = {period.offset for period in self.periods}
         if self.rule is not None:
             offsets.add(self.rule.base)
@@ -170,6 +171,10 @@ class Clock:
                 continue
             if offset == actual:
                 possible.append(candidate)
+        return sorted(possible)
+
+    def to_utc(self, wall: int) -> int:
+        possible = self._instants(wall)
         if len(possible) != 1:
             raise ClockUnavailable
         return possible[0]
@@ -178,12 +183,19 @@ class Clock:
         seconds, milliseconds = divmod(int(wall), MILLISECONDS_PER_SECOND)
         return self.to_utc(seconds) * MILLISECONDS_PER_SECOND + milliseconds
 
-    def broker_datetime(self, utc: int) -> datetime:
-        wall = utc + self.offset_at(utc)
-        # A count request supplies one broker wall-clock anchor. The SDK
-        # has no way to choose the first or second occurrence of that hour.
-        self.to_utc(wall)
-        return utc_datetime(wall)
+    # A count request gives the SDK one broker wall-clock anchor. When the clock
+    # goes back, an hour of wall time repeats, so an anchor inside it is moved
+    # to the edge that covers every row on the requested side. A row that really
+    # falls in the repeated hour is still refused by to_utc.
+    def forward_anchor(self, utc: int) -> datetime:
+        """Lowest wall time the broker's clock shows at or after utc."""
+        last = self._instants(utc + self.offset_at(utc))[-1]
+        return utc_datetime(min(span.start + span.offset for span in self.spans(utc, last)))
+
+    def backward_anchor(self, utc: int) -> datetime:
+        """Highest wall time the broker's clock shows at or before utc."""
+        first = self._instants(utc + self.offset_at(utc))[0]
+        return utc_datetime(max(span.end + span.offset for span in self.spans(first, utc)))
 
     def fetch_range(
         self, start: int, end: int,
