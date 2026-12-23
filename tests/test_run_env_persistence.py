@@ -211,6 +211,31 @@ def test_a_port_override_that_env_cannot_carry_is_refused(tmp_path, value):
     assert not any(line.startswith(("NOVNC_PORT", "INJECTED")) for line in _env_lines(tmp_path))
 
 
+def test_watchdog_retries_are_persisted_and_carried_over(tmp_path):
+    """The watchdog's recreate runs its own compose command, so its limits have
+    to be in .env, and a later plain `make up` must not reset them."""
+    res = _run_env_block(
+        tmp_path, env_extra={"WATCHDOG_RETRY_INTERVAL": "60", "WATCHDOG_RETRIES": "20"}
+    )
+    assert res.returncode == 0, res.stderr
+
+    res = _run_env_block(tmp_path)
+    assert res.returncode == 0, res.stderr
+    lines = _env_lines(tmp_path)
+    assert "WATCHDOG_RETRY_INTERVAL='60'" in lines
+    assert "WATCHDOG_RETRIES='20'" in lines
+
+
+@pytest.mark.parametrize("name", ["WATCHDOG_RETRY_INTERVAL", "WATCHDOG_RETRIES"])
+@pytest.mark.parametrize("value", ["0", "-1", "30s", "1.5", "5\nINJECTED=1"])
+def test_a_bad_watchdog_value_is_refused_and_keeps_the_old_env(tmp_path, name, value):
+    (tmp_path / ".env").write_text("KEEP=1\n", encoding="utf-8")
+    res = _run_env_block(tmp_path, env_extra={name: value})
+    assert res.returncode != 0
+    assert f"{name} must be a whole number of 1 or more" in res.stdout
+    assert _env_lines(tmp_path) == ["KEEP=1"]
+
+
 def test_no_compose_profiles_are_written_while_signals_are_off(tmp_path):
     res = _run_env_block(tmp_path)
     assert res.returncode == 0, res.stderr
@@ -371,3 +396,51 @@ def test_the_written_env_publishes_the_overridden_ports_outside_run_sh(tmp_path)
     overridden = published_ports()
     assert {"9006", "9999"} <= overridden
     assert not {"8006", "8888"} & overridden
+
+
+@pytest.mark.skipif(
+    subprocess.run(["docker", "compose", "version"], capture_output=True).returncode != 0
+    if __import__("shutil").which("docker") else True,
+    reason="needs the docker compose CLI (the offline test image has none; runs on the host)",
+)
+@pytest.mark.parametrize("source", ["docker-compose.yml.example", "docker-compose.yml.j2"])
+def test_the_watchdog_retries_reach_the_vm_healthcheck_and_the_watchdog(tmp_path, source):
+    """Docker's retry count and the watchdog's are separate settings of two
+    containers. If only one moved, the VM would still be recreated early."""
+    import json
+
+    text = (_REPO / source).read_text(encoding="utf-8")
+    if source.endswith(".j2"):
+        jinja2 = pytest.importorskip("jinja2")
+        vm = {
+            "name": "one", "service": "mt5", "cpuset": "", "ram": "4G", "cpu_cores": 2,
+            "disk_size": "32G", "storage": "./data/storage", "log_dir": "",
+        }
+        text = jinja2.Template(text).render(vms=[vm], enable_mcpunifier=True)
+    (tmp_path / "docker-compose.yml").write_text(text, encoding="utf-8")
+
+    def limits():
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp")}
+        res = subprocess.run(
+            ["docker", "compose", "-f", str(tmp_path / "docker-compose.yml"), "config", "--format", "json"],
+            capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=120, check=False,
+        )
+        assert res.returncode == 0, res.stderr
+        services = json.loads(res.stdout)["services"]
+        healthcheck = services["mt5"]["healthcheck"]
+        watchdog_env = services["vm-watchdog"]["environment"]
+        return (
+            healthcheck["interval"],
+            healthcheck["retries"],
+            watchdog_env["WATCHDOG_MIN_FAILING_STREAK"],
+        )
+
+    res = _run_env_block(tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert limits() == ("30s", 10, "10")
+
+    res = _run_env_block(
+        tmp_path, env_extra={"WATCHDOG_RETRY_INTERVAL": "45", "WATCHDOG_RETRIES": "20"}
+    )
+    assert res.returncode == 0, res.stderr
+    assert limits() == ("45s", 20, "20")

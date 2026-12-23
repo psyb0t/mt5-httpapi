@@ -163,14 +163,26 @@ done
 
 # Generate fresh .env each run.
 #
-# Host port overrides from the previous run are read first, before .env is
-# truncated, so a later run without them keeps them (see the port loop below).
-for PORT_VAR in NOVNC_PORT API_HOST_PORT; do
-    if [ -z "${!PORT_VAR:-}" ] && [ -f "${DIR}/.env" ]; then
-        PREVIOUS_PORT="$(sed -n "s/^${PORT_VAR}='\{0,1\}\([0-9]*\)'\{0,1\}$/\1/p" "${DIR}/.env" | tail -n 1)"
-        if [ -n "${PREVIOUS_PORT}" ]; then
-            printf -v "${PORT_VAR}" '%s' "${PREVIOUS_PORT}"
+# Overrides from the previous run are read first, before .env is truncated, so a
+# later run without them keeps them (see the override loop below).
+WATCHDOG_VARS="WATCHDOG_RETRY_INTERVAL WATCHDOG_RETRIES"
+OVERRIDE_VARS="NOVNC_PORT API_HOST_PORT ${WATCHDOG_VARS}"
+for OVERRIDE_VAR in ${OVERRIDE_VARS}; do
+    if [ -z "${!OVERRIDE_VAR:-}" ] && [ -f "${DIR}/.env" ]; then
+        PREVIOUS_VALUE="$(sed -n "s/^${OVERRIDE_VAR}='\{0,1\}\([0-9]*\)'\{0,1\}$/\1/p" "${DIR}/.env" | tail -n 1)"
+        if [ -n "${PREVIOUS_VALUE}" ]; then
+            printf -v "${OVERRIDE_VAR}" '%s' "${PREVIOUS_VALUE}"
         fi
+    fi
+done
+
+# Checked before .env is truncated: Docker reads a 0 as "use the default", which
+# would disagree with the watchdog's own count.
+for WATCHDOG_VAR in ${WATCHDOG_VARS}; do
+    WATCHDOG_VALUE="${!WATCHDOG_VAR:-}"
+    if [ -n "${WATCHDOG_VALUE}" ] && ! [[ "${WATCHDOG_VALUE}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: ${WATCHDOG_VAR} must be a whole number of 1 or more."
+        exit 1
     fi
 done
 
@@ -185,27 +197,27 @@ done
 # with `$` or ` #` in it is mangled by compose's dotenv parser.
 echo "MT5_PROJECT_DIR='${MT5_PROJECT_DIR}'" >>"${DIR}/.env"
 
-# Host port overrides given on this run (`NOVNC_PORT=9006 make up`). Compose
-# interpolates ${NOVNC_PORT:-8006} and ${API_HOST_PORT:-8888} on every command,
-# so a value that lives only in this shell is gone for `make down`, a manual
+# Host port and watchdog overrides given on this run (`NOVNC_PORT=9006 make up`).
+# Compose interpolates ${NOVNC_PORT:-8006} and the others on every command, so a
+# value that lives only in this shell is gone for `make down`, a manual
 # `docker compose` and the vm-watchdog's recreate, and the stack comes back on
-# the default ports. A value set on an earlier run is carried over from the
-# old .env when this run does not set it, so a plain `make up` keeps a second
-# stack on its own ports; pass the default (`NOVNC_PORT=8006`) to go back.
+# the defaults. A value set on an earlier run is carried over from the old .env
+# when this run does not set it, so a plain `make up` keeps a second stack on
+# its own ports; pass the default (`NOVNC_PORT=8006`) to go back.
 # Single-quoted like MT5_PROJECT_DIR.
-for PORT_VAR in NOVNC_PORT API_HOST_PORT; do
-    PORT_VALUE="${!PORT_VAR:-}"
-    if [ -z "${PORT_VALUE}" ]; then
+for OVERRIDE_VAR in ${OVERRIDE_VARS}; do
+    OVERRIDE_VALUE="${!OVERRIDE_VAR:-}"
+    if [ -z "${OVERRIDE_VALUE}" ]; then
         continue
     fi
-    case "${PORT_VALUE}" in
+    case "${OVERRIDE_VALUE}" in
     *"'"* | *$'\n'*)
-        echo "ERROR: ${PORT_VAR} contains a quote or a newline, which .env cannot carry."
+        echo "ERROR: ${OVERRIDE_VAR} contains a quote or a newline, which .env cannot carry."
         exit 1
         ;;
     esac
-    echo "${PORT_VAR}='${PORT_VALUE}'" >>"${DIR}/.env"
-    echo "${PORT_VAR}=${PORT_VALUE} written to .env"
+    echo "${OVERRIDE_VAR}='${OVERRIDE_VALUE}'" >>"${DIR}/.env"
+    echo "${OVERRIDE_VAR}=${OVERRIDE_VALUE} written to .env"
 done
 
 API_TOKEN=$(python3 "$CFG" api_token)

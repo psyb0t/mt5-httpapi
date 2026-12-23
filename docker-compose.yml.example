@@ -25,9 +25,12 @@ services:
     memswap_limit: 5G
     healthcheck:
       test: ["CMD", "sh", "/shared/scripts/healthcheck.sh"]
-      interval: 30s
+      # Set both with `WATCHDOG_RETRY_INTERVAL=60 WATCHDOG_RETRIES=20 make up`.
+      # Together they are how long a VM may fail before the vm-watchdog
+      # recreates it, so keep that longer than a reboot of the VM takes.
+      interval: "${WATCHDOG_RETRY_INTERVAL:-30}s"
       timeout: 30s
-      retries: 10
+      retries: ${WATCHDOG_RETRIES:-10}
       start_period: 120s
     restart: unless-stopped
     stop_grace_period: 2m
@@ -125,6 +128,7 @@ services:
       - ${MT5_PROJECT_DIR:?MT5_PROJECT_DIR must be the absolute host path of this project (run.sh exports it; otherwise set it in .env)}:${MT5_PROJECT_DIR}:ro
     environment:
       WATCHDOG_STATE_DIR: /state
+      WATCHDOG_MIN_FAILING_STREAK: "${WATCHDOG_RETRIES:-10}"
       WATCHDOG_PROJECT_DIR: ${MT5_PROJECT_DIR}
       WATCHDOG_RECREATE_SCRIPT: ${MT5_PROJECT_DIR}/scripts/recreate-vm.sh
       # The helper the watchdog runs calls `docker compose`, which interpolates

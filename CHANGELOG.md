@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.44.0]: 2026-12-23
+
+### Added
+
+- **You can set how long a VM may fail its checks before the vm-watchdog recreates it.** The limit was about 5 minutes unless you edited `docker-compose.yml` by hand, so a scheduled reboot that took longer was killed in the middle of its boot and started over. `WATCHDOG_RETRY_INTERVAL` (seconds between checks, default 30) and `WATCHDOG_RETRIES` (failed checks in a row before the VM is recreated, default 10) now set it, for example `WATCHDOG_RETRY_INTERVAL=60 WATCHDOG_RETRIES=20 make up` for about 20 minutes. `run.sh` keeps them in `.env`. The defaults behave as before. An existing `docker-compose.yml` ignores both settings until you change three lines in it. See [docs/operations.md](docs/operations.md#watchdog-retries).
+
 ## [v4.43.2]: 2026-12-23
 
 ### Fixed
@@ -13,6 +19,8 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 - **Ticks and candles can be requested from inside the hour that repeats when a broker's clock goes back.** `GET /symbols/<symbol>/ticks` with `from` and a positive `count`, and `/rates` with `from` and a negative `count`, answered 409 `BROKER_CLOCK_UNAVAILABLE` for any `from` in that hour, even when the market was closed and the hour held no data. A client reading history day by day could stop there for good. When the clock is known, these requests now answer 409 only if a returned tick or candle falls in the repeated hour. See [docs/rest-api.md](docs/rest-api.md#historical-timestamps).
 
 ## [v4.43.1]: 2026-12-22
+
+Update video: <https://youtu.be/cNFy-cUVVU0>
 
 ### Fixed
 

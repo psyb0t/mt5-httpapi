@@ -35,6 +35,7 @@ Prefix: DOC.
 - **DOC10:** Every user-visible change gets a `CHANGELOG.md` entry. A new release goes at the top, below the `---` under the intro, as `## [vX.Y.Z]: YYYY-MM-DD` followed by `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` or `### Security` as needed.
 - **DOC11:** Each bullet is written for the user: what they will see, then what changed. Lead notable items with a bold one-sentence summary. A `Fixed` bullet says what went wrong and under which conditions before saying what happens now. Link the owning doc (`See [docs/files.md](docs/files.md).`). Name renamed or removed variables, fields and routes explicitly with their replacements.
 - **DOC12:** Version numbers follow Semantic Versioning as the CHANGELOG intro states: patch for fixes and docs, minor for compatible features and deprecations, major for breaking changes such as removing the deprecated camelCase keys (API5).
+- **DOC21:** When an update video for a version is published, that version's section gets an `Update video: <URL>` line directly under its heading, as in v4.43.1. The published tag stays as it is; the line goes in with the next commit.
 
 ## Versions, tags and publishing
 

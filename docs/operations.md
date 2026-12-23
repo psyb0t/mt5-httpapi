@@ -339,8 +339,9 @@ Behavior:
   netns on start, which strands the wickworks sidecar exactly as recreating the
   VM alone does.
 - Acts **only** after its Docker health has stayed `unhealthy`
-  for `WATCHDOG_MIN_FAILING_STREAK` consecutive healthcheck failures (default
-  `10`, i.e. ~5 minutes at the default 30s interval). A container that is
+  for `WATCHDOG_RETRIES` consecutive healthcheck failures (default `10`),
+  one every `WATCHDOG_RETRY_INTERVAL` seconds (default `30`), so about 5 minutes
+  by default. See [Watchdog retries](#watchdog-retries). A container that is
   healthy or still starting is never touched, so running backtests on a working
   VM are never interrupted: the healthcheck stays green the whole time a
   terminal is serving.
@@ -376,6 +377,20 @@ Behavior:
 - `--dry-run` on its command line prints what it would do without touching
   any container. There is no environment switch for it: the watchdog does not
   read `WATCHDOG_DRY_RUN`.
+
+#### Watchdog retries
+
+Set how often a VM is checked and how many failed checks in a row it is allowed when you start the stack:
+
+```bash
+WATCHDOG_RETRY_INTERVAL=60 WATCHDOG_RETRIES=20 make up
+```
+
+`WATCHDOG_RETRY_INTERVAL` is in seconds. Both must be whole numbers of 1 or more. This example gives a VM about 20 minutes. `run.sh` writes them to `.env`, and a later `make up` without them keeps them; pass the defaults (`30` and `10`) to go back.
+
+A scheduled reboot counts too: the APIs do not answer while Windows restarts and the terminals start. If that takes longer than the retries allow, the watchdog recreates the VM in the middle of its boot and the boot starts over. Time a reboot of your VM and set the two values so that interval times retries is well above it. The price is that a VM that really crashed also waits that long.
+
+`docker-compose.yml` is yours after the first run, so one created before these settings existed ignores them. In the VM service's `healthcheck`, set `interval: "${WATCHDOG_RETRY_INTERVAL:-30}s"` and `retries: ${WATCHDOG_RETRIES:-10}`, and under `environment` of `vm-watchdog` add `WATCHDOG_MIN_FAILING_STREAK: "${WATCHDOG_RETRIES:-10}"`.
 
 #### The stranded sidecar, which no VM ever reports
 
@@ -426,7 +441,7 @@ does.
 
 Set `WATCHDOG_WATCH_SIDECARS=0` to restore the VM-only scope.
 
-Environment overrides: `WATCHDOG_INTERVAL_SECONDS`, `WATCHDOG_MIN_FAILING_STREAK`,
+Environment of the watchdog container: `WATCHDOG_INTERVAL_SECONDS`, `WATCHDOG_MIN_FAILING_STREAK` (set from `WATCHDOG_RETRIES`),
 `WATCHDOG_IMAGE_FILTER`, `WATCHDOG_WATCH_SIDECARS`, `WATCHDOG_BACKOFF_ATTEMPTS`,
 `WATCHDOG_MAX_ATTEMPTS`, `WATCHDOG_RESET_SECONDS`, `WATCHDOG_FIRST_BOOT_GRACE_SECONDS`, `WATCHDOG_COMPOSE_PROJECT`,
 `WATCHDOG_STATE_DIR`, `WATCHDOG_DOCKER_SOCKET`, `WATCHDOG_SELF_ID`,
