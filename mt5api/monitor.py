@@ -6,10 +6,21 @@ import MetaTrader5 as mt5
 from mt5api.config import INI_FILE
 from mt5api.logger import log
 import mt5api.mt5client as mt5client_module
-from mt5api.mt5client import SESSION_ACQUIRE_TIMEOUT, MT5LockTimeout, MT5Timeout, m, session
+from mt5api.mt5client import (
+    SESSION_ACQUIRE_TIMEOUT,
+    MT5LockTimeout,
+    MT5Timeout,
+    m,
+    sdk_worker_snapshot,
+    session,
+)
 
 CHECK_INTERVAL = 60
 DEAD_CHECKS_BEFORE_RESTART = 5
+# A terminal that is downloading history can hold one SDK call for about four
+# minutes and then answer normally. A check blocked by a call younger than this
+# does not count as dead.
+BUSY_CALL_LIMIT_SECONDS = 300
 # The generation watcher's check is a psutil call on one pid, so it can run
 # often: a terminal that restarted on its own gets its WebRequest list back
 # about this long plus the GUI settle time after it started.
@@ -38,6 +49,15 @@ def _check_ini_autotrading():
     except OSError:
         return False
     return False
+
+
+def _is_terminal_busy() -> bool:
+    """True while an SDK call is running that is too young to be a hang."""
+    _, call_age = sdk_worker_snapshot()
+    if call_age is None or call_age >= BUSY_CALL_LIMIT_SECONDS:
+        return False
+    log.warning("Health check skipped reason=terminal_busy call_age_s=%.0f", call_age)
+    return True
 
 
 def _webrequest_stale_check(state: dict, now: float) -> None:
@@ -159,6 +179,8 @@ def _monitor_loop():
                         # Cosmetic cache for lock-free readers (POST /webrequest/verify's build).
                         mt5client_module.LAST_TERMINAL_INFO = info
                 except MT5Timeout:
+                    if _is_terminal_busy():
+                        continue
                     info = None
                 except Exception:
                     info = None
@@ -200,6 +222,8 @@ def _monitor_loop():
                 except Exception:
                     acc = None
         except MT5LockTimeout:
+            if _is_terminal_busy():
+                continue
             # Something has held the MT5 lock past SESSION_ACQUIRE_TIMEOUT, so
             # the terminal is not answering it. Count it like a dead check.
             # restart_terminal needs the lock, so at the threshold only kill

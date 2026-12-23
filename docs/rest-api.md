@@ -95,7 +95,7 @@ Some errors come from Flask or nginx instead and are HTML or plain text, not JSO
 { "status": "ok", "mode": "live", "sdk_threads_alive": 0, "sdk_oldest_alive_s": null }
 ```
 
-`/ping` takes no MT5 lock, so it answers even while an SDK call is stuck. `sdk_threads_alive` counts SDK calls whose thread has not returned, including ones abandoned after a timeout, and `sdk_oldest_alive_s` is the age of the oldest in seconds, or `null` when there are none. See [Concurrency and backpressure](operations.md#concurrency-and-backpressure).
+`/ping` takes no MT5 lock, so it answers even while an SDK call is stuck. `sdk_threads_alive` is the number of SDK calls running right now, and `sdk_oldest_alive_s` is the age of the oldest in seconds, or `null` when there are none. See [Concurrency and backpressure](operations.md#concurrency-and-backpressure).
 
 **GET `/error`**:
 

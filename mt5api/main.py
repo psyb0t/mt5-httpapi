@@ -21,6 +21,7 @@ from mt5api.mt5client import (
     ensure_initialized,
     init_mt5,
     session,
+    use_sdk_process,
 )
 from mt5api.server import UNAUTHORIZED_BODY, app
 
@@ -224,6 +225,7 @@ def main():
             "without hitting MT5's single-instance lock on this data dir."
         )
     else:
+        use_sdk_process()
         try:
             with session():
                 connected = init_mt5()

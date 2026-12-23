@@ -4,7 +4,7 @@ Prefix: ARC.
 
 ## Process model
 
-- **ARC1:** One `mt5api` process serves exactly one terminal (broker, account, instance). Never make one process talk to a second terminal; the SDK is single-connection per process.
+- **ARC1:** One `mt5api` process serves exactly one terminal (broker, account, instance). Never make one process talk to a second terminal; the SDK is single-connection per process. In live mode the SDK runs in a child process (`mt5api/sdk_process.py`, `mt5api/sdk_worker.py`), because a stuck call holds Python's global lock and would freeze the API. Do not kill that process because a call is slow: its replacement has to reconnect to the same busy terminal, and that hangs too.
 - **ARC2:** Every handler that calls the `MetaTrader5` SDK is wrapped in `@with_mt5` or runs inside `session()` from `mt5api/mt5client.py`, and calls the SDK through `m(...)`, so it holds the process-wide lock, respects `MT5_MAX_QUEUE_DEPTH` and gets the timeout and wedge handling.
 - **ARC3:** A handler that touches no SDK (chartctl, files, compile) does not take the MT5 lock; `mt5api/chartctl/__init__.py` documents why.
 - **ARC4:** `/ping` stays lock-free so health checks answer while the terminal is busy.

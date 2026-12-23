@@ -182,6 +182,37 @@ def test_monitor_loop_treats_terminal_info_timeout_as_a_dropped_connection(monke
     restart_mock.assert_not_called()
 
 
+@pytest.mark.parametrize(("call_age", "restarts"), [(299, 0), (300, 1)])
+def test_a_running_sdk_call_counts_as_dead_only_past_the_busy_limit(
+    monkeypatch, call_age, restarts,
+):
+    n = monitor.DEAD_CHECKS_BEFORE_RESTART
+    restart_mock = MagicMock()
+    monkeypatch.setattr(mc, "restart_terminal", restart_mock)
+    monkeypatch.setattr(monitor, "sdk_worker_snapshot", lambda: (1, call_age))
+
+    _drive_loop(monkeypatch, [{"terminal_info": monitor.MT5Timeout("stuck")}] * n)
+
+    assert restart_mock.call_count == restarts
+
+
+@pytest.mark.parametrize(("call_age", "kills"), [(299, 0), (300, 1)])
+def test_a_lock_held_by_a_running_sdk_call_counts_as_dead_only_past_the_busy_limit(
+    monkeypatch, call_age, kills,
+):
+    n = monitor.DEAD_CHECKS_BEFORE_RESTART
+    kill_mock = MagicMock(return_value=True)
+
+    def extra(mp):
+        mp.setattr(monitor, "session", _session_script(n))
+        mp.setattr(mc, "_kill_terminal", kill_mock)
+        mp.setattr(monitor, "sdk_worker_snapshot", lambda: (1, call_age))
+
+    _drive_loop(monkeypatch, [{}] * n, extra_setup=extra)
+
+    assert kill_mock.call_count == kills
+
+
 def test_monitor_loop_treats_non_timeout_terminal_info_error_as_dropped_connection(monkeypatch):
     """The inner probe also has a bare `except Exception` fallback (any SDK
     error, not just a wedge) — it must be just as fatal as MT5Timeout."""

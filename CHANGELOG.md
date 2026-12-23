@@ -6,6 +6,13 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.44.1]: 2026-12-23
+
+### Fixed
+
+- **A stuck MT5 call now ends after 30 seconds and no longer freezes the API.** When MT5 took minutes to answer, for example on the first request for a symbol it had no history for, the 30 second limit did not work. The whole API process of that terminal froze for up to about 4 minutes, `/ping` included, and clients got nginx's 504. MT5 calls of a live terminal now run in a separate process. When a call runs past its limit the API answers `504 mt5 call timed out` and lets MT5 finish it in the background. Until it does, other MT5 requests to that terminal wait up to 15 seconds and then get `503 mt5 call is wedged`. The health monitor no longer counts a terminal as dead while one MT5 call has been running for less than 5 minutes. Each live terminal uses one more Python process in the VM. See [docs/operations.md](docs/operations.md#concurrency-and-backpressure).
+- **Sending an order gets 50 seconds before the API gives up on it, up from 30.** The order may still fill after a 504, and a longer wait makes it more likely that you get the broker's answer. The API never sends an order twice by itself; send a `client_order_id` to retry safely. See [docs/trading-and-history.md](docs/trading-and-history.md#safe-retries-with-client_order_id).
+
 ## [v4.44.0]: 2026-12-23
 
 ### Added

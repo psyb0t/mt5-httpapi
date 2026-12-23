@@ -15,7 +15,7 @@ mt5-httpapi runs real Windows MetaTrader 5 terminals inside a `dockurr/windows` 
 - **wickworks sidecar.** A pinned `psyb0t/wickworks` container shares the VM container's network namespace and computes the technical analysis behind `POST /symbols/<symbol>/rates/ta`. `scripts/wickworks-healthcheck.py` detects when it is stuck in an orphaned namespace after a VM recreate.
 - **Signal copier.** `signals/` is a separate asyncio + httpx service in its own image (`Dockerfile.signals`), behind the compose profile `signals`. It reads trade signals from Telegram (through the `telethon-plus` sidecar, profile `telegram`, pinned `psyb0t/telethon-plus` image, read-only) and websocket feeds, and places orders through nginx with the API token. It reads `config/config.yaml` and the rules in `config/signals.yml` itself and never imports `mt5api`. `run.sh` writes `COMPOSE_PROFILES` to `.env` from `config_helper.py compose_profiles`. See [docs/signals.md](docs/signals.md).
 - **vm-watchdog.** A compose service (`scripts/vm-watchdog.py`, `Dockerfile.watchdog`) that recreates a VM container only after Docker health has stayed unhealthy for a sustained streak, through `scripts/recreate-vm.sh`.
-- **Health monitor.** `mt5api/monitor.py` checks the terminal every 60 seconds inside each API process and restarts it after 5 dead checks. In the VM a second thread checks every 10 seconds whether `terminal64.exe` is a new process (LiveUpdate, an SDK-started or hand-started terminal); if so it reconnects the SDK and re-applies the WebRequest allowlist and the push notification settings.
+- **Health monitor.** `mt5api/monitor.py` checks the terminal every 60 seconds inside each API process and restarts it after 5 dead checks. A check blocked by an SDK call younger than 5 minutes does not count. In the VM a second thread checks every 10 seconds whether `terminal64.exe` is a new process (LiveUpdate, an SDK-started or hand-started terminal); if so it reconnects the SDK and re-applies the WebRequest allowlist and the push notification settings.
 
 ### Configuration
 
@@ -47,6 +47,7 @@ The enable rules live in `chartctl_enabled()` and `files_enabled()` in `mt5api/c
 | `mt5api/main.py` | Entry point: waitress, the `/mcp` mount and its auth shim, MT5 init retry, backtest startup cleanup, the monitor. |
 | `mt5api/config.py` | CLI args, env vars and `config.yaml` turned into module constants; duration parsing; feature enable rules; SDK enum maps. |
 | `mt5api/mt5client.py` | SDK wrapper: the lock, queue depth cap, call timeouts and wedge detection, `to_dict`, order request building, terminal restart. |
+| `mt5api/sdk_process.py`, `mt5api/sdk_worker.py`, `mt5api/sdk_wire.py` | The child process that runs SDK calls in live mode: starting and replacing it, calls that outlive their timeout, its main loop, and the messages between the two. |
 | `mt5api/mcp_server.py` | Per-terminal MCP tools. |
 | `mt5api/jsonkeys.py` | snake_case conversion and the deprecated camelCase twins. |
 | `mt5api/logger.py` | The `mt5api` logger: stdout plus a shared `logs/full.log` with a mkdir lock. |

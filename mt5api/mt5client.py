@@ -29,6 +29,7 @@ from mt5api.config import (
 from mt5api import broker_clock
 from mt5api.clock_rules import ClockUnavailable, IncompleteClockRead, InvalidClockRange
 from mt5api.logger import log
+from mt5api.sdk_process import SdkCallTimeout, SdkNotReady, SdkProcess, SdkProcessExited
 
 # Field names whose values are unix-seconds in BROKER time and need to be
 # converted to real UTC for the wire response.
@@ -85,10 +86,13 @@ def utc_seconds_to_broker_seconds(utc_unix):
 INIT_TIMEOUT = 60
 
 # Hard cap on any single MT5 SDK call. The SDK can wedge in C code on a
-# stalled terminal pipe and there's no way to interrupt a Python thread
-# that's blocked inside a C extension — we just stop waiting and let the
-# orphaned worker thread die when the process is restarted by the monitor.
+# stalled terminal pipe, and a Python thread blocked there cannot be
+# interrupted, so live mode runs the SDK in its own process and stops waiting.
 MT5_CALL_TIMEOUT = 30
+
+# Giving up on order_send loses the broker's answer while the order may still
+# fill, so it gets most of nginx's 60 s.
+CALL_TIMEOUTS = {"order_send": 50}
 
 # Backpressure: if more than this many requests are queued / in-flight on
 # the MT5 lock, fast-503 new ones instead of letting them pile up. With 1
@@ -165,9 +169,9 @@ class _SdkWorker:
 
     __slots__ = ("fn_name", "started_at")
 
-    def __init__(self, fn_name):
+    def __init__(self, fn_name, started_at=None):
         self.fn_name = fn_name
-        self.started_at = time.monotonic()
+        self.started_at = time.monotonic() if started_at is None else started_at
 
     def age(self):
         return time.monotonic() - self.started_at
@@ -201,10 +205,14 @@ def _forget_sdk_workers():
 
 
 def _sdk_worker_state():
-    """(alive_count, oldest_worker_or_None), read under one lock."""
+    """(alive_count, oldest_worker_or_None), counting a call the SDK process is
+    still running after its caller gave up."""
     with _sdk_workers_lock:
-        oldest = min(_sdk_workers.values(), key=lambda w: w.started_at, default=None)
-        return len(_sdk_workers), oldest
+        workers = list(_sdk_workers.values())
+    stuck = _sdk_process.stuck_call() if _sdk_process is not None else None
+    if stuck is not None:
+        workers.append(_SdkWorker(*stuck))
+    return len(workers), min(workers, key=lambda w: w.started_at, default=None)
 
 
 def sdk_worker_snapshot():
@@ -293,20 +301,59 @@ def _run_with_timeout(fn, timeout=INIT_TIMEOUT, name="?", allow_wedged=False):
     return box[0]
 
 
-def m(fn, *args, _timeout=MT5_CALL_TIMEOUT, _allow_wedged=False, **kwargs):
+# Set by use_sdk_process() in live mode. None runs the SDK in this process.
+_sdk_process: SdkProcess | None = None
+
+
+def use_sdk_process():
+    """Run every later SDK call in a separate process."""
+    global _sdk_process
+    _sdk_process = SdkProcess(TERMINAL_PATH)
+    _sdk_process.start()
+
+
+def stop_sdk_process():
+    """Kill the SDK process and go back to calling the SDK in this process."""
+    global _sdk_process
+    if _sdk_process is not None:
+        _sdk_process.stop()
+        _sdk_process = None
+
+
+def _call_in_sdk_process(name, args, kwargs, timeout, allow_wedged):
+    """Run one call in the SDK process, raising the errors handlers map to HTTP:
+    MT5Timeout when its outcome is unknown, MT5Wedged when it was never sent."""
+    if allow_wedged:
+        _sdk_process.drop_stuck_call()
+    worker_key = _add_sdk_worker(name)
+    try:
+        return _sdk_process.call(name, args, kwargs, timeout)
+    except SdkNotReady as error:
+        raise MT5Wedged(str(error)) from error
+    except (SdkCallTimeout, SdkProcessExited) as error:
+        raise MT5Timeout(str(error)) from error
+    finally:
+        _remove_sdk_worker(worker_key)
+
+
+def m(fn, *args, _timeout=None, _allow_wedged=False, **kwargs):
     """Call an mt5.* function with a hard timeout and per-call timing log.
 
     Caller must already hold the MT5 lock (via session() or @with_mt5()).
     A call that runs past its timeout raises MT5Timeout (the handler answers
-    504) and leaves its thread behind. While that thread is alive, later calls
-    raise MT5Wedged without starting a thread (the handler answers 503 with
-    Retry-After) until it returns or restart_terminal kills the terminal.
+    504) but keeps running inside the SDK. Until it returns or restart_terminal
+    kills the terminal, later calls raise MT5Wedged (the handler answers 503
+    with Retry-After). With the SDK process they first wait a little for it.
     """
     name = getattr(fn, "__name__", "?")
+    if _timeout is None:
+        _timeout = CALL_TIMEOUTS.get(name, MT5_CALL_TIMEOUT)
     rid = _req_id()
     t0 = time.monotonic()
     outcome = "ok"
     try:
+        if _sdk_process is not None:
+            return _call_in_sdk_process(name, args, kwargs, _timeout, _allow_wedged)
         return _run_with_timeout(
             lambda: fn(*args, **kwargs), timeout=_timeout, name=name, allow_wedged=_allow_wedged,
         )
