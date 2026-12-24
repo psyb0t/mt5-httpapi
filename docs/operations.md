@@ -577,13 +577,13 @@ reported; a healthcheck's job is liveness.
 
 ## The guest clock
 
-Windows' own internet time sync cannot resolve `time.windows.com` from the VM (Time-Service event 134 on every boot), so nothing used to correct the guest clock when it drifted, and every timestamp the API and the Windows event log wrote drifted with it. The guest now takes its time from the Docker host, which is expected to be NTP-synced:
+Windows' own internet time sync cannot resolve `time.windows.com` from the VM (Time-Service event 134 on every boot), so nothing used to correct the guest clock when it drifted, and every timestamp the API and the Windows event log wrote drifted with it. The guest now asks other time servers, so the VM needs outgoing UDP port 123:
 
-- Right after `install.bat`, before any terminal or API starts, `start.bat` turns Windows' internet sync off (`w32tm /config /syncfromflags:NO /update`) and runs [`scripts/sync_clock.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/scripts/sync_clock.py). It reads the host's UTC time from the `Date` header of the wickworks sidecar (`wickworks.url`, default `http://20.20.20.1:8000/`) and sets the guest clock when it is more than 2 seconds off.
-- `start.bat`'s status loop runs it again every hour.
-- A correction is logged to `start.log` and `full.log` as `clock sync: guest clock was <n>s off; <before> -> <after>`. When the sidecar does not answer, the clock is left alone and `WARN: clock sync: no Date header from <url>` is logged. A clock problem never stops a boot.
+- On every boot, right after `install.bat` and before any terminal or API starts, `start.bat` runs [`scripts/sync_clock.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/scripts/sync_clock.py). It gives the Windows time service `time.cloudflare.com` and three `pool.ntp.org` servers and tells it to sync, with up to 6 tries in case the network is not up yet.
+- `start.bat`'s status loop runs it again every 10 minutes, so the clock stays right without a reboot.
+- A boot logs `clock sync: ok` to `start.log` and `full.log`. A correction of more than 2 seconds is logged as `clock sync: guest clock moved by <n>s`. When no server answers, the clock is left alone and `WARN: clock sync: no time server answered` is logged. A clock problem never stops a boot.
 
-`utc_offset: auto` uses the same host clock for its measurements (see [Broker time vs real UTC](rest-api.md#broker-time-vs-real-utc)).
+The VM clock runs on UTC, so daylight saving never moves it. What moves is the broker's clock, and `utc_offset: auto` follows that while the API runs, using the guest clock for its measurements (see [Broker time vs real UTC](rest-api.md#broker-time-vs-real-utc)).
 
 ## Logs
 

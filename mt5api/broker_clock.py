@@ -5,10 +5,9 @@ disguised as unix seconds. Most brokers move that clock twice a year, so a
 static `utc_offset` is an hour wrong for half the year. With `utc_offset: auto`
 this module works the offset out instead:
 
-- The reference clock is the Docker host, read from the HTTP `Date` header of
-  the wickworks sidecar, because the guest's own clock is only as good as its
-  last time sync (Windows' internet sync fails in the VM). The guest clock is
-  the fallback, and the status says which one was used.
+- The reference clock is the machine's own, which scripts/sync_clock.py keeps
+  synced with internet time servers in the VM. Readings round to 30 minutes,
+  so a clock a few seconds off changes nothing.
 - A measurement runs only while the terminal is connected to its trade
   server, reads the latest tick of a few busy near-24h symbols and rounds
   `tick time - reference UTC` to 30 minutes.
@@ -31,13 +30,10 @@ configured clock or a rule fitted to raw hourly FX bars.
 
 from __future__ import annotations
 
-import email.utils
 import json
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 
 from mt5api.config import (
@@ -47,7 +43,6 @@ from mt5api.config import (
     TERMINAL_DIR,
     UTC_OFFSET_AUTO,
     UTC_OFFSET_SECONDS,
-    WICKWORKS_URL,
 )
 from mt5api.clock_rules import Clock, ClockRule, DAY, HOUR, fit_clock
 from mt5api.logger import log
@@ -55,8 +50,8 @@ from mt5api.logger import log
 # Broker offsets are whole hours almost everywhere and half hours at most, so
 # readings round to this step.
 OFFSET_STEP_SECONDS = 1800
-# A fresh tick lands this close to a whole step: request latency plus the
-# reference clock's one-second resolution plus normal quote gaps. A tick from
+# A fresh tick lands this close to a whole step: request latency plus a small
+# clock error plus normal quote gaps. A tick from
 # a closed market is minutes to days old and usually misses it, but one in
 # three such ages lands within it by chance, so a tick must also have moved
 # since the previous measurement to count as fresh.
@@ -81,8 +76,6 @@ MEASURE_INTERVAL_SECONDS = 300
 # Until the first good reading, try again sooner (the terminal may still be
 # logging in).
 RETRY_INTERVAL_SECONDS = 60
-# The reference clock request must not hold up a measurement.
-REFERENCE_TIMEOUT_SECONDS = 3
 STATE_BASENAME = "broker_utc_offset.json"
 FX_REFERENCE_PREFIXES = MEASURE_SYMBOL_PREFIXES[:3]
 # Four years and a margin, so a tie on the last year has older weekends to use.
@@ -94,7 +87,7 @@ STATUS_STATIC = "static"
 STATUS_SAVED = "saved"
 STATUS_FALLBACK = "fallback"
 STATUS_MEASURED = "measured"
-CLOCK_HOST = "host"
+# The only reference clock; GET /terminal reports it as broker_utc_offset_clock.
 CLOCK_VM = "vm"
 
 
@@ -221,36 +214,6 @@ def init(path: str | None = None) -> None:
         log.info("Broker UTC offset is auto; starting from the saved %+.1fh.", saved / 3600)
 
 
-def reference_utc_delta(url: str = WICKWORKS_URL,
-                        timeout: float = REFERENCE_TIMEOUT_SECONDS) -> tuple[float, str]:
-    """Seconds to add to the guest clock to get host UTC, and which clock that is.
-
-    The host's time comes from the `Date` header of a HEAD request to the
-    wickworks sidecar, which runs on the Docker host. The header has one-second
-    resolution and is truncated, so half a second is added, and the request's
-    midpoint stands for the moment it was taken. Falls back to the guest clock
-    (delta 0) when the sidecar does not answer or sends no usable header."""
-    try:
-        request = urllib.request.Request(url, method="HEAD")
-        before = time.time()
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as resp:
-                header = resp.headers.get("Date")
-        except urllib.error.HTTPError as err:
-            # Any HTTP answer carries the server's Date, and wickworks answers
-            # a HEAD on its root with 405.
-            header = err.headers.get("Date")
-        after = time.time()
-    except Exception as err:  # noqa: BLE001 - any failure falls back to the guest clock
-        log.debug("Reference clock unavailable (%s); using the guest clock.", err)
-        return 0.0, CLOCK_VM
-    try:
-        host = email.utils.parsedate_to_datetime(header).timestamp() + 0.5
-    except (TypeError, ValueError):
-        return 0.0, CLOCK_VM
-    return host - (before + after) / 2, CLOCK_HOST
-
-
 def round_offset(raw: float) -> int:
     return int(round(raw / OFFSET_STEP_SECONDS)) * OFFSET_STEP_SECONDS
 
@@ -327,8 +290,7 @@ def _measure_symbols(mt5, call) -> list[str]:
     return found
 
 
-def read_offsets(mt5, call, delta: float,
-                 last_ticks: dict[str, int] | None = None) -> list[Reading]:
+def read_offsets(mt5, call, last_ticks: dict[str, int] | None = None) -> list[Reading]:
     """`tick time - reference UTC` for each measured symbol with a tick.
 
     `last_ticks` holds each symbol's tick time_msc from the previous call and
@@ -347,7 +309,7 @@ def read_offsets(mt5, call, delta: float,
         previous = last_ticks.get(name)
         last_ticks[name] = stamp
         moved = previous is not None and stamp > previous
-        readings.append(Reading(name, stamp / 1000.0 - (time.time() + delta), moved))
+        readings.append(Reading(name, stamp / 1000.0 - time.time(), moved))
     return readings
 
 
@@ -403,7 +365,7 @@ def measure_once() -> None:
 
     from mt5api.mt5client import ensure_initialized, m, session
 
-    delta, clock = reference_utc_delta()
+    clock = CLOCK_VM
     with session(bypass_queue_cap=True):
         if not ensure_initialized():
             _last_ticks.clear()
@@ -411,7 +373,7 @@ def measure_once() -> None:
         if not _connected(mt5, m):
             _last_ticks.clear()
             return _reject("terminal not connected to its trade server", "[]", clock)
-        readings = read_offsets(mt5, m, delta, _last_ticks)
+        readings = read_offsets(mt5, m, _last_ticks)
     described = _describe(readings)
     with _lock:
         current, status = _offset, _status
@@ -446,7 +408,6 @@ def _fit_history_once() -> None:
 
     from mt5api.mt5client import ensure_initialized, m, session
 
-    delta, _ = reference_utc_delta()
     with session(bypass_queue_cap=True):
         if not ensure_initialized():
             return
@@ -465,7 +426,7 @@ def _fit_history_once() -> None:
     if rates is None or len(rates) == 0:
         log.info("Broker clock detection waiting for hourly history on %s", name)
         return
-    detected = fit_clock([int(row[0]) for row in rates], int(time.time() + delta), offset)
+    detected = fit_clock([int(row[0]) for row in rates], int(time.time()), offset)
     if detected is None:
         log.info("Broker clock detection found no unique historical rule on %s", name)
         return

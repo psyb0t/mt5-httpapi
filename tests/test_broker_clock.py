@@ -1,11 +1,8 @@
 """Tests for mt5api.broker_clock: the auto broker UTC offset."""
 
-import email.utils
 import json
 import os
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -99,7 +96,7 @@ def test_half_hour_offsets_round_correctly():
 
 def test_saved_value_round_trips(tmp_path):
     path = str(tmp_path / bc.STATE_BASENAME)
-    bc._save(path, 3 * H, 1700000000.0, bc.CLOCK_HOST)
+    bc._save(path, 3 * H, 1700000000.0, bc.CLOCK_VM)
     assert bc._load_saved(path) == 3 * H
 
 
@@ -149,67 +146,12 @@ def test_apply_saves_and_reports_the_measurement(monkeypatch, tmp_path):
     monkeypatch.setattr(bc, "UTC_OFFSET_AUTO", True)
     monkeypatch.setattr(bc, "_offset", 0)
     path = str(tmp_path / bc.STATE_BASENAME)
-    bc.apply(2 * H, "first measurement", bc.CLOCK_HOST, path)
+    bc.apply(2 * H, "first measurement", bc.CLOCK_VM, path)
     snap = bc.snapshot()
     assert snap["broker_utc_offset_seconds"] == 2 * H
     assert snap["broker_utc_offset_status"] == bc.STATUS_MEASURED
-    assert snap["broker_utc_offset_clock"] == bc.CLOCK_HOST
+    assert snap["broker_utc_offset_clock"] == bc.CLOCK_VM
     assert bc._load_saved(path) == 2 * H
-
-
-class _DateHandler(BaseHTTPRequestHandler):
-    skew = 0.0
-    header = None
-    status = 200
-
-    def do_HEAD(self):  # noqa: N802 - http.server naming
-        # send_response would add the real Date header first.
-        self.send_response_only(self.status)
-        self.send_header("Date", self.header or email.utils.formatdate(
-            time.time() + self.skew, usegmt=True))
-        self.end_headers()
-
-    def log_message(self, *args):
-        pass
-
-
-@pytest.fixture
-def date_server():
-    servers = []
-
-    def start(skew=0.0, header=None, status=200):
-        handler = type("H", (_DateHandler,), {"skew": skew, "header": header,
-                                              "status": status})
-        server = HTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        servers.append(server)
-        return f"http://127.0.0.1:{server.server_port}/"
-
-    yield start
-    for server in servers:
-        server.shutdown()
-
-
-def test_the_reference_clock_reads_the_host_date_header(date_server):
-    delta, clock = bc.reference_utc_delta(date_server(skew=120.0), timeout=2)
-    assert clock == bc.CLOCK_HOST
-    assert 118 <= delta <= 122
-
-
-def test_a_405_answer_still_gives_the_host_clock(date_server):
-    """wickworks answers HEAD / with 405 Method Not Allowed; its Date still counts."""
-    delta, clock = bc.reference_utc_delta(date_server(skew=60.0, status=405), timeout=2)
-    assert clock == bc.CLOCK_HOST
-    assert 58 <= delta <= 62
-
-
-def test_an_unreachable_reference_falls_back_to_the_guest_clock():
-    assert bc.reference_utc_delta("http://127.0.0.1:9/", timeout=0.5) == (0.0, bc.CLOCK_VM)
-
-
-def test_a_malformed_date_header_falls_back_to_the_guest_clock(date_server):
-    assert bc.reference_utc_delta(date_server(header="not a date"), timeout=2) == (
-        0.0, bc.CLOCK_VM)
 
 
 def test_read_offsets_uses_the_shortest_symbol_per_prefix():
@@ -230,7 +172,7 @@ def test_read_offsets_uses_the_shortest_symbol_per_prefix():
         return fn(*args, **kwargs)
 
     last_ticks = {}
-    readings = bc.read_offsets(fake, call, 0.0, last_ticks)
+    readings = bc.read_offsets(fake, call, last_ticks)
     assert seen == ["EURUSD", "GBPUSD.r"]
     assert [r.symbol for r in readings] == ["EURUSD", "GBPUSD.r"]
     assert all(abs(r.offset - 2 * H) < 5 for r in readings)
@@ -247,9 +189,9 @@ def test_a_tick_counts_as_moved_only_when_it_changed_since_the_previous_read():
     )
     last_ticks = {}
     call = lambda fn, *args, **kwargs: fn(*args, **kwargs)  # noqa: E731
-    assert [r.moved for r in bc.read_offsets(fake, call, 0.0, last_ticks)] == [False, False]
+    assert [r.moved for r in bc.read_offsets(fake, call, last_ticks)] == [False, False]
     ticks["EURUSD"] += 250
-    assert [r.moved for r in bc.read_offsets(fake, call, 0.0, last_ticks)] == [True, False]
+    assert [r.moved for r in bc.read_offsets(fake, call, last_ticks)] == [True, False]
 
 
 class FakeTerminal:
@@ -295,17 +237,21 @@ class FakeTerminal:
 
 @pytest.fixture
 def clock(monkeypatch, tmp_path):
-    """measure_once wired to a FakeTerminal, a host clock equal to the guest
-    clock and a state file in tmp_path. Returns a function that installs the
-    terminal and the starting saved value, then runs init()."""
+    """measure_once wired to a FakeTerminal and a state file in tmp_path, with
+    no network allowed. Returns a function that installs the terminal and the
+    starting saved value, then runs init()."""
     import contextlib
+    import socket
 
     from mt5api import mt5client
 
+    def no_network(*args, **kwargs):
+        raise AssertionError("measuring the offset must not need another service")
+
+    monkeypatch.setattr(socket, "create_connection", no_network)
     path = str(tmp_path / bc.STATE_BASENAME)
     monkeypatch.setattr(bc, "UTC_OFFSET_AUTO", True)
     monkeypatch.setattr(bc, "state_path", lambda: path)
-    monkeypatch.setattr(bc, "reference_utc_delta", lambda: (0.0, bc.CLOCK_HOST))
     monkeypatch.setattr(mt5client, "session", lambda **_: contextlib.nullcontext())
     monkeypatch.setattr(mt5client, "ensure_initialized", lambda: True)
     for name, value in (("_offset", 0), ("_status", bc.STATUS_FALLBACK),
@@ -317,7 +263,7 @@ def clock(monkeypatch, tmp_path):
     def setup(terminal, saved=None):
         monkeypatch.setattr(mt5client, "m", terminal)
         if saved is not None:
-            bc._save(path, saved, 1700000000.0, bc.CLOCK_HOST)
+            bc._save(path, saved, 1700000000.0, bc.CLOCK_VM)
         bc.init(path)
         return path
 
@@ -342,7 +288,7 @@ def test_closing_ticks_exactly_one_offset_old_never_replace_the_saved_value(cloc
         bc.measure_once()
     assert (bc.offset_seconds(), bc._status) == (2 * H, bc.STATUS_SAVED)
     assert saved_file(path) == {"offset_seconds": 2 * H, "measured_at": 1700000000.0,
-                                "clock": bc.CLOCK_HOST}
+                                "clock": bc.CLOCK_VM}
 
 
 def test_stale_readings_do_not_vote_against_a_fresh_one():
@@ -432,6 +378,20 @@ def test_a_reconnect_starts_the_moved_check_over(clock):
     assert bc._last_error == "stale ticks (market closed?)"
     bc.measure_once()
     assert (bc.offset_seconds(), bc._status) == (2 * H, bc.STATUS_MEASURED)
+
+
+def test_a_daylight_saving_step_is_followed_without_a_restart(clock):
+    offset = {"now": 2 * H}
+    terminal = FakeTerminal({"EURUSD": lambda: fresh(offset["now"]),
+                             "GBPUSD": lambda: fresh(offset["now"])})
+    path = clock(terminal, saved=2 * H)
+    bc.measure_once()
+    bc.measure_once()
+    offset["now"] = 3 * H
+    for _ in range(bc.CONFIRMATIONS_FOR_CHANGE):
+        bc.measure_once()
+    assert (bc.offset_seconds(), bc._status) == (3 * H, bc.STATUS_MEASURED)
+    assert saved_file(path)["offset_seconds"] == 3 * H
 
 
 def test_every_save_is_logged_with_its_readings_and_reason(clock, monkeypatch):

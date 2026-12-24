@@ -178,7 +178,7 @@ def test_terminal_info_reports_a_measured_auto_offset(api_client, terminal, monk
     monkeypatch.setattr(broker_clock, "UTC_OFFSET_AUTO", True)
     monkeypatch.setattr(broker_clock, "_offset", 7200)
     monkeypatch.setattr(broker_clock, "_status", broker_clock.STATUS_MEASURED)
-    monkeypatch.setattr(broker_clock, "_clock", broker_clock.CLOCK_HOST)
+    monkeypatch.setattr(broker_clock, "_clock", broker_clock.CLOCK_VM)
     monkeypatch.setattr(broker_clock, "_measured_at", 1700000000.0)
     terminal.set(
         "terminal_info",
@@ -191,7 +191,7 @@ def test_terminal_info_reports_a_measured_auto_offset(api_client, terminal, monk
     assert body["broker_utc_offset_hours"] == 2.0
     assert body["broker_utc_offset_mode"] == "auto"
     assert body["broker_utc_offset_status"] == "measured"
-    assert body["broker_utc_offset_clock"] == "host"
+    assert body["broker_utc_offset_clock"] == "vm"
     assert body["broker_utc_offset_measured_at"] == 1700000000.0
 
 

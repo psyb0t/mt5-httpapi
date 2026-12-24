@@ -6,6 +6,15 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.44.2]: 2026-12-24
+
+### Fixed
+
+- **The Windows VM now gets its time from internet time servers and no longer needs the wickworks sidecar for it.** Without the `wickworks` container, which only calculates technical indicators, nothing corrected the VM's clock. Windows now syncs with `time.cloudflare.com` and `pool.ntp.org` on every boot and every 10 minutes while it runs, up from every hour. The VM needs outgoing UDP port 123. See [docs/operations.md](docs/operations.md#the-guest-clock).
+- **`utc_offset: auto` measures against the VM's clock and no longer calls the wickworks sidecar.** `broker_utc_offset_clock` in `GET /terminal` is now `vm` where it used to be `host`. A broker's daylight saving change is still picked up while the API runs, without a restart. See [docs/rest-api.md](docs/rest-api.md#broker-time-vs-real-utc).
+
+If you never call `POST /symbols/<symbol>/rates/ta`, you can now remove the `wickworks` service from your `docker-compose.yml`.
+
 ## [v4.44.1]: 2026-12-23
 
 ### Fixed

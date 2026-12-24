@@ -157,7 +157,7 @@ Some errors come from Flask or nginx instead and are HTML or plain text, not JSO
   "broker_utc_offset_mode": "auto",
   "broker_utc_offset_status": "measured",
   "broker_utc_offset_measured_at": 1764171000.5,
-  "broker_utc_offset_clock": "host",
+  "broker_utc_offset_clock": "vm",
   "broker_utc_offset_error": null
 }
 ```
@@ -233,7 +233,7 @@ terminals:
 
 Most brokers move their server clock twice a year, so a fixed number is an hour wrong for half the year. With `auto`, the terminal's API works the offset out itself:
 
-- It reads the latest tick of up to five busy, near-24h symbols the broker lists (EURUSD, GBPUSD, USDJPY, BTCUSD, XAUUSD, with any suffix) and compares each tick's broker time with the Docker host's clock, read from the `Date` header of the wickworks sidecar. The guest clock is used only when the sidecar does not answer, and `broker_utc_offset_clock` says which one was used.
+- It reads the latest tick of up to five busy, near-24h symbols the broker lists (EURUSD, GBPUSD, USDJPY, BTCUSD, XAUUSD, with any suffix) and compares each tick's broker time with the VM's clock, which is [synced with internet time servers](operations.md#the-guest-clock). `broker_utc_offset_clock` is `vm` once a value was measured; before v4.44.2 it could also be `host`.
 - It measures only while the terminal is connected to its trade server (`terminal_info().connected`). A terminal that is still starting or reconnecting can answer with cached quotes, which say nothing about the current time.
 - It rounds to 30 minutes. Only fresh ticks count: a tick must have moved since the previous measurement and land within 5 minutes of a whole step. The first test matters because a closed market's last tick that happens to be a whole number of half hours old also lands on a step: two hours after the Friday close, a UTC+2 broker's closing ticks read as UTC+0. Stale ticks are dropped before anything is compared, so on a weekend the closed forex and metal symbols cannot outvote a live crypto symbol. With no fresh tick nothing changes (`broker_utc_offset_error` is `stale ticks (market closed?)`).
 - Two or more fresh ticks must agree. A single fresh tick (a weekend with only crypto open) is still used, because that is all there is and a wrong saved value has to be able to recover, but it never counts as a first measurement on its own: it goes through the confirmation rule below even when nothing is saved yet. The value must be within plus or minus 14 hours.

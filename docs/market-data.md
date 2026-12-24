@@ -260,7 +260,7 @@ When the query yields no bars you get 200 with `"bars": []` and `"ta": null`, an
 | 502 | wickworks unreachable or answered non-JSON: `{"error": "wickworks unreachable: ..."}` or `{"error": "wickworks returned non-JSON: ..."}` |
 | 502 | wickworks refused the request: `{"error": "wickworks rejected request", "wickworks_status": N, "wickworks_body": {...}}`, plus the deprecated `wickworksStatus` / `wickworksBody` twins |
 
-The sidecar runs inside the mt5 container's net namespace with no published ports, so only the mt5 process (and by extension this API) can reach it. Configure via `wickworks:` in `config.yaml`: `url` (default `http://20.20.20.1:8000/`, the dockurr gateway IP seen from inside the Windows VM) and `timeout` (default `30s`). The env vars `WICKWORKS_URL` and `WICKWORKS_TIMEOUT` win over both.
+The sidecar runs inside the mt5 container's net namespace with no published ports, so only the mt5 process (and by extension this API) can reach it. Configure via `wickworks:` in `config.yaml`: `url` (default `http://20.20.20.1:8000/`, the dockurr gateway IP seen from inside the Windows VM) and `timeout` (default `30s`). The env vars `WICKWORKS_URL` and `WICKWORKS_TIMEOUT` win over both. Nothing else uses the sidecar: if you never call this endpoint, you can remove the `wickworks` service from `docker-compose.yml`, and the endpoint then answers 502.
 
 Example:
 
