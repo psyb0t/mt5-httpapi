@@ -77,7 +77,7 @@ API generates one `.tpl` per deployment, written into the
 ```json
 {
   "protocol": 1,
-  "loader": { "name": "MT5ChartLoader", "version": "1.0.5",
+  "loader": { "name": "MT5ChartLoader", "version": "1.0.6",
               "last_loop": "2026-07-09 12:00:03", "applied_revision": 42 },
   "terminal": { "auto_trading": true },
   "charts": [
@@ -122,7 +122,7 @@ Which open chart belongs to which deployment. The loader keeps this map in memor
 ### `command.json` / `command_result.json` (one-shot commands)
 
 For operations that produce an artifact rather than converge state
-(currently `screenshot` and `close_chart`; the loader also understands a
+(currently `screenshot`, `close_chart`, and `calendar_export`; the loader also understands a
 `reconcile` nudge, which the API does not send, because
 `POST /deployments/reconcile` bumps the revision instead). One command in
 flight, so a second API call meanwhile answers 409 `LOADER_BUSY`; the loader
@@ -141,6 +141,9 @@ command answers `"status": "error"` with `error_code` (`SCREENSHOT_FAILED`,
 `close_chart` closes an arbitrary chart by `chart_id` (from the observed
 charts list), the cleanup escape hatch for charts the loader cannot
 attribute. The loader refuses (`CLOSE_REFUSED`) to close its own chart.
+
+`calendar_export` is internal to the calendar route. The API stages `cal_<16 lowercase hex digits>.tpl` and sends a matching `job_id`. The loader opens a fresh chart using its own symbol and period, applies the template and returns the chart ID. It refuses overlapping calendar commands and closes a chart that outlives the export deadline. The exporter writes its clock and completed rows to `chartctl/calendar/<job_id>.csv`, or creates a `.failed` marker on failure, then closes its chart. The API removes its temporary files after ingesting the snapshot into SQLite.
+
 
 ---
 

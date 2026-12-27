@@ -15,6 +15,7 @@ CORE_TOOLS = frozenset({
     "request", "endpoints",
 })
 CHARTCTL_TOOLS = frozenset({
+    "get_calendar",
     "list_experts", "upload_expert", "delete_expert",
     "list_sets", "get_set", "upload_set", "delete_set",
     "list_deployments", "get_deployment", "create_deployment",

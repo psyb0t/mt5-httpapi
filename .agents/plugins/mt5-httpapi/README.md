@@ -31,8 +31,7 @@ a `mode` in `config.yaml` that is unset or anything but `backtest` shows as
 `live`, as the API runs it), and whether Chart Deployments and the file API are enabled for each; when it is a terminal path, the
 session is pinned to that terminal.
 
-On terminals with Chart Deployments enabled the agent can also stage and run
-EAs on charts: `upload_expert` and `upload_set` (file content as base64),
+On terminals with Chart Deployments enabled, `get_calendar` reads that terminal's economic calendar. The agent can also stage and run EAs on charts: `upload_expert` and `upload_set` (file content as base64),
 `list_experts`, `delete_expert`, `list_sets`, `get_set`, `delete_set`,
 `create_deployment`, `list_deployments`, `get_deployment`,
 `update_deployment`, `delete_deployment`, `reconcile_deployments`,

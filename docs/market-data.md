@@ -14,6 +14,7 @@ Find symbols, inspect the contract details that brokers love making weird, pull 
 - [OHLCV rates](#ohlcv-rates)
 - [Rates with technical analysis](#rates-with-technical-analysis)
 - [Tick history](#tick-history)
+- [Economic calendar export](#economic-calendar-export)
 - [REST routing and authentication](rest-api.md#api)
 - [Technical-analysis workflows](clients-and-examples.md#technical-analysis)
 
@@ -306,3 +307,54 @@ Examples:
 Tick-density warning: a liquid pair can shit out 10 to 100 ticks/sec. A one-hour `from+to` window can become millions of rows, so prefer `count` unless you genuinely need every twitch in the window.
 
 Responses are gzip-compressed when the client sends `Accept-Encoding: gzip`, typically a 5 to 10× bandwidth reduction for large rate/tick fetches. `curl` honors this if you pass `--compressed`.
+
+## Economic calendar export
+
+### Calendar API
+
+Call `GET /<broker>/<account>[/<instance>]/calendar` on a live-mode terminal with [Chart Deployments](chart-deployments.md) enabled. Startup builds the read-only exporter alongside the chart loader. A cold or expired request opens a temporary chart, exports the terminal's full calendar, and closes the chart. The cache uses SQLite on the Windows guest disk and refreshes on demand after ten minutes. Each broker, account and instance has its own cache, so one terminal's data cannot overwrite another's. The File API is only needed for manual CSV downloads.
+
+```bash
+curl --fail-with-body --get \
+  -H "Authorization: Bearer $MT5_API_TOKEN" \
+  --data-urlencode "from=2026-12-14T00:00:00Z" \
+  --data-urlencode "to=2026-12-20T23:59:59Z" \
+  --data-urlencode "currency=USD" \
+  "$MT5_API_URL/calendar"
+```
+
+| Query parameter | Meaning |
+| --- | --- |
+| `from`, `to` | Optional inclusive UTC bounds. Use an ISO 8601 datetime with a timezone, Unix seconds, or the same `YYYY_MM_DD[_HH_MM_SS]` format as rates. A date by itself means midnight. Either bound can be omitted. |
+| `currency`, `country` | Optional three-letter currency and two-letter country codes. |
+| `importance` | Optional MT5 importance value. Use 0 for none, 1 for low, 2 for moderate or 3 for high. |
+| `limit`, `offset` | Page size from 1 to 10,000 (default 1,000) and zero-based offset (default 0). |
+
+The JSON includes `events`, `count`, `total`, `limit`, `offset`, `has_more`, `broker`, `account`, `instance`, `fetched_at` (UTC seconds) and `stale`. Omit both date bounds to page through all available history and scheduled releases. Use `fetched_at` to detect a refresh between pages. Each event includes `time` in UTC, the original `broker_time`, event details and numeric releases (missing fields are JSON null). The top-level `broker_utc_offset` is the offset measured with the snapshot. MT5 applies that offset to calendar rows across the whole archive, regardless of the offset in historical candles. [MetaQuotes calendar timing](https://www.mql5.com/en/book/advanced/calendar/calendar_cache_tester)
+
+Fresh pages read the SQLite index without opening a chart. When a snapshot expires, the route serves the last good export with `stale: true` while it refreshes. The first request waits up to 40 seconds. If the export is still running or MT5 is unavailable, the route returns `503 CALENDAR_UNAVAILABLE` with `Retry-After`. An ongoing export can finish in the background.
+
+### Manual CSV
+
+The [MT5 News Calendar Exporter](https://github.com/psyb0t/mt5-httpapi/blob/master/assets/experts/MT5NewsCalendarExporter.mq5) reads the economic calendar from a connected MT5 chart. Compile the standalone source in MetaEditor or through [POST /compile](compiling.md). Attach the compiled expert to an unused chart, or stage and attach it through [Chart Deployments](chart-deployments.md). It places no orders and runs once per attachment or input change.
+
+| Expert input | Meaning |
+| --- | --- |
+| `InpFrom` | First broker-server date and time to include. Zero starts at the beginning of available history. |
+| `InpTo` | Last broker-server date and time to include. Zero includes future releases already scheduled in MT5. |
+| `InpExportName` | File name without the extension. Defaults to `calendar`. Use 1 to 64 ASCII letters, digits, underscores or hyphens. |
+
+Leave both dates at zero to export all available countries, currencies and impacts. Either bound can be set independently. A date entered at midnight includes events at that timestamp only on the final day. Use 23:59:59 to include the rest of that day.
+
+The expert writes `MQL5/Files/NewsCalendar/<name>.csv` in the terminal data directory. With the [File API](files.md) enabled, download it through the same terminal's API endpoint after its Experts log shows `news_calendar export_complete`:
+
+```bash
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $MT5_API_TOKEN" \
+  "$MT5_API_URL/files/MQL5/Files/NewsCalendar/calendar.csv" \
+  --output calendar.csv
+```
+
+The UTF-8 CSV contains release and event IDs, broker-server timestamps, event names, country, currency, importance, time mode, unit, multiplier, revision, source URL and actual, forecast, previous and revised previous values. Missing values are empty. If MT5 supplies a release without its event or country details, the CSV keeps the release and leaves the unavailable fields empty. The completion log reports how many rows had missing details. `broker_time` and `period_broker_time` are integer seconds on MT5's broker clock. For calendar events, use the broker offset measured when the CSV was exported before comparing against UTC data. The file is a snapshot of the terminal's current calendar, which can include revised values.
+
+Calendar calls can take time on a cold terminal. A failed export preserves any previously completed CSV with that name. Wait for the completion message or choose a fresh name for each run. Run the exporter on a chart to prepare files for backtests, since the Strategy Tester does not provide the live calendar.

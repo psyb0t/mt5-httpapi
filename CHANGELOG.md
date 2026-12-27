@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.45.0]: 2026-12-27
+
+### Added
+
+- **Read the MT5 economic calendar as JSON at `GET /calendar`.** Filter by UTC date, country, currency or importance. Each broker, account and instance has a separate SQLite cache. When a refresh is needed, the chart loader opens a temporary chart, runs the read-only exporter and closes that chart. Enable Chart Deployments to use the endpoint. The standalone CSV exporter can export a date range or all available releases. See [the calendar guide](docs/market-data.md#economic-calendar-export).
+
 ## [v4.44.2]: 2026-12-24
 
 ### Fixed

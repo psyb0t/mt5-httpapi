@@ -19,7 +19,10 @@
 #property strict
 
 #define CHARTCTL_PROTOCOL   1
-#define CHARTCTL_VERSION    "1.0.5"
+#define CHARTCTL_VERSION    "1.0.6"
+#define CHARTCTL_CALENDAR_PREFIX "cal_"
+#define CHARTCTL_CALENDAR_ID_LENGTH 20
+#define CHARTCTL_CALENDAR_TIMEOUT_MS 180000
 #define CHARTCTL_DIR        "chartctl"          // under MQL5\Files\
 #define CHARTCTL_OWNED_FILE "owned.json"        // chart_id -> deployment_id
 // Experts on the charts MT5 restores at startup load a few seconds after the
@@ -114,6 +117,10 @@ private:
    //--- observed + command output -----------------------------------
    void     WriteObserved(ChartCtlDeployment &desired[], ChartCtlChart &charts[]);
    void     HandleCommand();
+   string   OpenCalendarChart(const string job_id);
+   void     ReapCalendarChart();
+   long     m_calendar_chart;
+   ulong    m_calendar_deadline;
 
 public:
             CChartControl(void);
@@ -141,6 +148,8 @@ CChartControl::CChartControl(void)
    m_applied_revision = -1;
    m_last_revision_seen = -1;
    m_started = 0;
+   m_calendar_chart = 0;
+   m_calendar_deadline = 0;
    m_own_dirty = false;
 }
 
@@ -196,6 +205,7 @@ void CChartControl::Tick(void)
    GlobalVariableSet(CHARTCTL_MUTEX_GV, (double)TimeCurrent());
 
    // Always answer commands (screenshot etc.), even without desired change.
+   ReapCalendarChart();
    HandleCommand();
 
    string desired_json;
@@ -662,6 +672,46 @@ long CChartControl::FindChartFor(const string dep_id, ChartCtlChart &charts[])
 //+------------------------------------------------------------------+
 //| Command channel: one-shot ops that produce artifacts.            |
 //+------------------------------------------------------------------+
+void CChartControl::ReapCalendarChart()
+{
+   if(m_calendar_chart == 0)
+      return;
+   if(ChartSymbol(m_calendar_chart) == "")
+   {
+      m_calendar_chart = 0;
+      return;
+   }
+   if(GetTickCount64() >= m_calendar_deadline && ChartClose(m_calendar_chart))
+      m_calendar_chart = 0;
+}
+
+string CChartControl::OpenCalendarChart(const string job_id)
+{
+   if(StringLen(job_id) != CHARTCTL_CALENDAR_ID_LENGTH || StringFind(job_id, CHARTCTL_CALENDAR_PREFIX) != 0)
+      return "\"status\":\"error\",\"error_code\":\"BAD_CALENDAR_JOB\"";
+   for(int i = StringLen(CHARTCTL_CALENDAR_PREFIX); i < StringLen(job_id); i++)
+   {
+      ushort c = StringGetCharacter(job_id, i);
+      if(!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+         return "\"status\":\"error\",\"error_code\":\"BAD_CALENDAR_JOB\"";
+   }
+   if(m_calendar_chart != 0)
+      return "\"status\":\"error\",\"error_code\":\"CALENDAR_BUSY\"";
+
+   long chart_id = ChartOpen(_Symbol, _Period);
+   if(chart_id == 0)
+      return "\"status\":\"error\",\"error_code\":\"CALENDAR_CHART_OPEN_FAILED\"";
+   m_calendar_chart = chart_id;
+   m_calendar_deadline = GetTickCount64() + CHARTCTL_CALENDAR_TIMEOUT_MS;
+   if(!ChartApplyTemplate(chart_id, "\\Files\\chartctl\\" + job_id + ".tpl"))
+   {
+      if(ChartClose(chart_id))
+         m_calendar_chart = 0;
+      return "\"status\":\"error\",\"error_code\":\"CALENDAR_ATTACH_FAILED\"";
+   }
+   return "\"status\":\"ok\",\"chart_id\":" + IntegerToString(chart_id);
+}
+
 void CChartControl::HandleCommand(void)
 {
    string body;
@@ -697,6 +747,10 @@ void CChartControl::HandleCommand(void)
    {
       m_applied_revision = -1;   // force a full reconcile next pass
       result += "\"status\":\"ok\"";
+   }
+   else if(action == "calendar_export")
+   {
+      result += OpenCalendarChart(JsonStr("job_id", "", body));
    }
    else if(action == "close_chart")
    {

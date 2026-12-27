@@ -26,6 +26,8 @@ if not exist "%ASSETS%\experts" set "ASSETS=%SHARED%\assets"
 
 set "SRC_EA=%ASSETS%\experts\MT5ChartLoader.mq5"
 set "SRC_INC=%ASSETS%\experts\include\ChartControl.mqh"
+set "SRC_CALENDAR=%ASSETS%\experts\MT5NewsCalendarExporter.mq5"
+set "CALENDAR_LOG=%SHARED%\logs\compile-news-calendar.log"
 set "COMPILE_LOG=%SHARED%\logs\compile-chartctl-loader.log"
 
 if not exist "%SRC_EA%" (
@@ -56,6 +58,15 @@ for /d %%B in ("%SHARED%\terminals\*") do (
     if exist "!BASE!\MQL5\Experts\Advisors\MT5ChartLoader.ex5" (
       echo [%%~nB]   OK: MT5ChartLoader.ex5
 
+      rem A calendar compile failure must not disable the chart loader.
+      set "CALENDAR_STEM=!BASE!\MQL5\Experts\Advisors\MT5NewsCalendarExporter"
+      if exist "!CALENDAR_STEM!.ex5" del "!CALENDAR_STEM!.ex5"
+      if exist "%SRC_CALENDAR%" (
+        copy /Y "%SRC_CALENDAR%" "!CALENDAR_STEM!.mq5" >nul
+        "!BASE!\MetaEditor64.exe" /compile:"!CALENDAR_STEM!.mq5" /inc:"!BASE!\MQL5" /log:"%CALENDAR_LOG%" >nul 2>&1
+      )
+      if not exist "!CALENDAR_STEM!.ex5" echo [%%~nB] WARN: calendar exporter compile failed
+
       rem Propagate into every provisioned instance of this broker:
       rem terminals\<broker>\<account>\<instance>\ layout, skip \base.
       for /d %%A in ("%%~fB\*") do (
@@ -67,6 +78,9 @@ for /d %%B in ("%SHARED%\terminals\*") do (
               copy /Y "!BASE!\MQL5\Experts\Advisors\MT5ChartLoader.ex5" "%%~fI\MQL5\Experts\Advisors\" >nul
               copy /Y "%SRC_INC%" "%%~fI\MQL5\Include\ChartControl.mqh" >nul
               copy /Y "%SRC_EA%"  "%%~fI\MQL5\Experts\Advisors\MT5ChartLoader.mq5" >nul
+              if exist "!CALENDAR_STEM!.ex5" (
+                copy /Y "!CALENDAR_STEM!.ex5" "%%~fI\MQL5\Experts\Advisors\MT5NewsCalendarExporter.ex5" >nul
+              )
               echo [%%~nB]   propagated to %%~nA\%%~nI
             )
           )

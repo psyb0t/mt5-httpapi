@@ -72,6 +72,14 @@ make test-live LIVE_TESTS="tests/live/test_rest.py tests/live/test_mcp.py tests/
 
 `LIVE_ARGS` passes extra pytest arguments, for example `LIVE_ARGS="-k chartctl"`.
 
+To check the [economic calendar API](market-data.md#calendar-api), point the live suite at a demo terminal with Chart Deployments enabled and run:
+
+```bash
+make test-live LIVE_TESTS=tests/live/test_calendar.py
+```
+
+The test waits for a fresh snapshot, checks combined date, country, currency and importance filters, and verifies that the filtered pages reuse the snapshot and the original charts stay open. Run it before other calendar requests on a terminal with an empty cache to exercise the temporary chart and exporter. It places no orders.
+
 Other target settings: `MT5_LIVE_INSTANCE` picks a terminal clone (default `default`), `MT5_LIVE_TIMEFRAME` sets the timeframe of the Chart Deployments test deployment (default `M15`), `MT5_LIVE_COMPILE_WORK_DEPTH` / `MT5_LIVE_COMPILE_INCLUDE_DEPTH` are read by [`tests/live/test_compile_reach.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/live/test_compile_reach.py), and `MT5_LIVE_MAX_BARS` is the `max_bars` that `config.yaml` sets for the target: [`tests/live/test_history_depth.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/live/test_history_depth.py) then checks that `GET /terminal` reports it as `maxbars`, and skips that check when it is empty.
 
 For a read-only regression check after deploying, run the health module on the Docker host with access to the deployment's logs:

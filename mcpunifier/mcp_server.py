@@ -109,6 +109,7 @@ _ROUTE_CATALOG: tuple[tuple[str, str], ...] = (
 # Routes a terminal registers only when chartctl is enabled for it
 # (mt5api/handlers/chartctl_routes.py); everywhere else they answer 404.
 _CHARTCTL_ROUTE_CATALOG: tuple[tuple[str, str], ...] = (
+    ("GET", "/calendar"),
     ("POST", "/experts"),
     ("GET", "/experts"),
     ("DELETE", "/experts/<name>"),
@@ -416,6 +417,36 @@ def build_mcp_server(settings: Settings, client: TerminalClient) -> FastMCP:
             "GET",
             f"/symbols/{symbol}/rates",
             query=query,
+        )
+
+    @mcp.tool()
+    async def get_calendar(
+        broker: str,
+        account: str,
+        from_: str = "",
+        to: str = "",
+        country: str = "",
+        currency: str = "",
+        importance: int | None = None,
+        limit: int = 1000,
+        offset: int = 0,
+        instance: str = DEFAULT_INSTANCE,
+    ) -> dict[str, Any]:
+        """Get this terminal's MT5 economic calendar. A cold or expired cache runs
+        the read-only exporter on a temporary chart. from_/to are inclusive UTC
+        ISO datetimes, Unix seconds or YYYY_MM_DD[_HH_MM_SS]. Omit both for the
+        full date range. Filter by country (2 letters), currency (3 letters) or
+        importance (0 to 3). Page in time order with limit (1 to 10000) and offset.
+        Returns events, cache age information and an indicator for more pages.
+        """
+        query = {"limit": limit, "offset": offset}
+        query.update({key: value for key, value in (
+            ("from", from_), ("to", to), ("country", country), ("currency", currency),
+        ) if value})
+        if importance is not None:
+            query["importance"] = importance
+        return await call_chartctl(
+            broker, account, instance, "GET", "/calendar", query=query,
         )
 
     @mcp.tool()

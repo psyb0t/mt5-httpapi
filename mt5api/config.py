@@ -774,6 +774,11 @@ for _c in _candidates:
 
 TERMINAL_DIR = os.path.dirname(TERMINAL_PATH)
 INI_FILE = os.path.join(TERMINAL_DIR, "mt5start.ini")
+# SQLite WAL must stay on the guest's own filesystem, away from the shared mount.
+CALENDAR_CACHE_ROOT = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local"), "mt5-httpapi", "calendar",
+) if os.name == "nt" else os.path.join(BASE_DIR, "data", "calendar")
+
 
 # Chart Deployments (chartctl) — live-mode only feature. Global default from
 # config.yaml `chartctl:` block; per-terminal `chartctl: false` in terminals[]

@@ -16,7 +16,7 @@ Tool families:
                         ``modify_order``, ``cancel_order``
   - History          — ``get_history_orders``, ``get_history_deals``
   - Backtest         — ``get_backtest`` (poll; new runs are multipart, submit via REST)
-  - Chart Deployments, only when chartctl is enabled on this terminal:
+  - Chart Deployments and economic calendar (``get_calendar``), only when chartctl is enabled:
       artifacts:   ``list_experts``, ``upload_expert``, ``delete_expert``,
                    ``list_sets``, ``get_set``, ``upload_set``, ``delete_set``
       deployments: ``list_deployments``, ``get_deployment``,
@@ -548,6 +548,31 @@ def _rates_query(timeframe: str, count: int, from_: str, to: str) -> dict[str, A
 
 def _register_chartctl_tools(mcp: FastMCP) -> None:
     """Register the Chart Deployments and WebRequest tools on ``mcp``."""
+
+    @mcp.tool()
+    async def get_calendar(
+        from_: str = "",
+        to: str = "",
+        country: str = "",
+        currency: str = "",
+        importance: int | None = None,
+        limit: int = 1000,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Get this terminal's MT5 economic calendar. A cold or expired cache runs
+        the read-only exporter on a temporary chart. from_/to are inclusive UTC
+        ISO datetimes, Unix seconds or YYYY_MM_DD[_HH_MM_SS]. Omit both for the
+        full date range. Filter by country (2 letters), currency (3 letters) or
+        importance (0 to 3). Page in time order with limit (1 to 10000) and offset.
+        Returns events, cache age information and an indicator for more pages.
+        """
+        query = {"limit": limit, "offset": offset}
+        query.update({key: value for key, value in (
+            ("from", from_), ("to", to), ("country", country), ("currency", currency),
+        ) if value})
+        if importance is not None:
+            query["importance"] = importance
+        return await _call("GET", "/calendar", query=query)
 
     # ── Chart Deployments: artifacts ─────────────────────────────────
 

@@ -25,6 +25,7 @@ from mt5api.config import (
 )
 from mt5api.jsonkeys import with_legacy_keys
 from mt5api.logger import log
+from mt5api.time_query import parse_anchor as _parse_anchor
 from mt5api.mt5client import (
     ensure_initialized,
     ensure_symbol,
@@ -62,44 +63,6 @@ DEFAULT_COUNT = 100
 
 _BAD_RANGE_ANCHOR = "'from'/'to' must be unix seconds or YYYY_MM_DD[_HH_MM_SS]"
 _BAD_COUNT = "'count' must be an integer"
-
-
-def _parse_anchor(s):
-    """Parse a `from`/`to` query value into real-UTC unix seconds.
-
-    Accepted forms:
-      - bare integer seconds (may be negative)
-      - 'YYYY_MM_DD_HH_MM_SS' — explicit datetime, interpreted as real UTC
-      - 'YYYY_MM_DD' — date only, time defaults to 00:00:00 UTC
-
-    Returns int unix seconds, or None on parse failure.
-    """
-    if s is None:
-        return None
-    s = str(s).strip()
-    if not s:
-        return None
-    # Bare integer (no underscores — Python's int() accepts '2024_01_15' as
-    # a numeric literal with digit separators, which would mis-parse our
-    # date format).
-    if "_" not in s:
-        try:
-            return int(s)
-        except ValueError:
-            pass
-    parts = s.split("_")
-    try:
-        if len(parts) == 6:
-            y, mo, d, h, mi, se = (int(p) for p in parts)
-            dt = datetime(y, mo, d, h, mi, se, tzinfo=timezone.utc)
-        elif len(parts) == 3:
-            y, mo, d = (int(p) for p in parts)
-            dt = datetime(y, mo, d, tzinfo=timezone.utc)
-        else:
-            return None
-        return int(dt.timestamp())
-    except (TypeError, ValueError):
-        return None
 
 
 def _parse_count(count_arg):
