@@ -15,6 +15,12 @@ from typing import Any
 
 import yaml
 
+from runtime_durations import (
+    CALENDAR_COLD_WAIT_DEFAULT_SECONDS,
+    CALENDAR_RESPONSE_MARGIN_SECONDS,
+    calendar_wait_seconds,
+)
+
 from mcpunifier.constants import (
     DEFAULT_INSTANCE,
     DEFAULT_LISTEN_HOST,
@@ -77,6 +83,11 @@ class Settings:
     listen_port: int
     log_level: str
     log_file: str
+    calendar_wait: int = CALENDAR_COLD_WAIT_DEFAULT_SECONDS
+
+    @property
+    def calendar_request_timeout(self) -> float:
+        return max(self.request_timeout, self.calendar_wait + CALENDAR_RESPONSE_MARGIN_SECONDS)
 
     def terminal_keys(self) -> list[str]:
         """Configured routing keys, sorted for stable output."""
@@ -230,6 +241,7 @@ def load_settings(path: str = CONFIG_PATH) -> Settings:
         listen_port=int(os.environ.get(ENV_LISTEN_PORT, DEFAULT_LISTEN_PORT)),
         log_level=os.environ.get(ENV_LOG_LEVEL, DEFAULT_LOG_LEVEL),
         log_file=os.environ.get(ENV_LOG_FILE, DEFAULT_LOG_FILE),
+        calendar_wait=calendar_wait_seconds(raw),
     )
 
 

@@ -7,12 +7,27 @@ from pathlib import Path
 
 import pytest
 
+from runtime_durations import calendar_wait_seconds
 from mt5api import calendar_cache
 from mt5api.handlers import calendar
 
 START = 1797206400
 OFFSET = 7200
 AUTHORITY = "example"
+
+
+@pytest.mark.parametrize(
+    ("raw", "seconds"),
+    [(None, 40), ("1m30s", 90), (90, 90), ("0s", 0), ("8m30s", 510)],
+)
+def test_calendar_cold_wait_accepts_durations_and_integer_seconds(raw, seconds):
+    assert calendar_wait_seconds({"calendar": {"cold_wait_timeout": raw}}) == seconds
+
+
+@pytest.mark.parametrize("raw", ["bad", "", "-5s", True, 0.02])
+def test_invalid_calendar_cold_wait_falls_back_to_the_default(raw, caplog):
+    assert calendar_wait_seconds({"calendar": {"cold_wait_timeout": raw}}) == 40
+    assert "invalid calendar.cold_wait_timeout" in caplog.text
 
 
 def write_snapshot(path, events, fetched=None):
@@ -188,7 +203,7 @@ def test_slow_cold_export_replies_503_then_reuses_the_finished_snapshot(
         import_file(output)
 
     monkeypatch.setattr(calendar_cache, "_run_export", export)
-    monkeypatch.setattr(calendar_cache, "COLD_WAIT_SECONDS", 0.02)
+    monkeypatch.setattr(calendar_cache, "CALENDAR_COLD_WAIT_SECONDS", 0.02)
     try:
         assert client.get("/calendar").status_code == 503
         assert started.wait(2)

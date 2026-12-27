@@ -32,6 +32,7 @@ RUN grep -v -i '^MetaTrader5' /tmp/requirements-api.txt > /tmp/req-test.txt && \
 
 COPY mt5api ./mt5api
 COPY mcpunifier ./mcpunifier
+COPY runtime_durations.py ./
 COPY signals ./signals
 COPY tests ./tests
 # Tests inspect the tracked dependency manifests and the Windows installer.

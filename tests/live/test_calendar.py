@@ -12,6 +12,8 @@ from tests.live.live_client import RestClient
 CALENDAR_PATH = "/calendar"
 # Allow a cold export to outlive the API's first HTTP response.
 REFRESH_TIMEOUT_SECONDS = 210
+# Give a cold export more time than the ordinary REST smoke tests.
+CALENDAR_REQUEST_TIMEOUT_SECONDS = 180
 POLL_SECONDS = 2
 CHART_SETTLE_TIMEOUT_SECONDS = 15
 SAMPLE_PAGE_SIZE = 100
@@ -25,6 +27,7 @@ def _fresh_calendar(rest: RestClient) -> dict:
             CALENDAR_PATH,
             expect=(HTTPStatus.OK, HTTPStatus.SERVICE_UNAVAILABLE),
             params={"limit": SAMPLE_PAGE_SIZE},
+            timeout=CALENDAR_REQUEST_TIMEOUT_SECONDS,
         )
         body = response.json()
         wait = POLL_SECONDS

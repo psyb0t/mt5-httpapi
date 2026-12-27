@@ -31,6 +31,11 @@ def _matched(config):
     )
 
 
+def test_calendar_upstream_timeout_covers_the_configured_wait(tmp_path):
+    path, _ = _write_config(tmp_path, {}, calendar={"cold_wait_timeout": "8m30s"})
+    assert load_settings(str(path)).calendar_request_timeout == 540
+
+
 def _api_chartctl(config):
     """CHARTCTL_ENABLED as mt5api computes it for the configured terminal."""
     matched = _matched(config)

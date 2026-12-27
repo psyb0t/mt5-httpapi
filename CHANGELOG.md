@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.46.0]: 2026-12-27
+
+### Added
+
+- **Configure how long the first calendar request waits for a new snapshot.** Set `calendar.cold_wait_timeout` to a duration such as `1m30s`. The default is `40s`, and the API, nginx and MCP use the same setting. See [the calendar API guide](docs/market-data.md#calendar-api).
+
 ## [v4.45.0]: 2026-12-27
 
 ### Added

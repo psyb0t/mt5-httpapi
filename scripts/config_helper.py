@@ -123,14 +123,25 @@ COMPILE_PROXY_TIMEOUT = "180s"
 #: restart (in the VM they take seconds), POST
 #: /terminal/restart waits for the relaunched terminal's journal, a terminal's
 #: own /mcp proxies those same calls, and a /files upload or ?extract writes
-#: across the VM's shared folder. Matches the unified /mcp/ route.
-LONG_PROXY_TIMEOUT = "300s"
+#: across the VM's shared folder. A cold /calendar can wait for an export.
+#: Matches the unified /mcp/ route.
+LONG_PROXY_TIMEOUT_SECONDS = 300
+LONG_PROXY_TIMEOUT = f"{LONG_PROXY_TIMEOUT_SECONDS}s"
+
+CALENDAR_PROXY_ROUTE = "calendar"
 
 #: Per-terminal path suffixes that get LONG_PROXY_TIMEOUT. Prefix locations, so
 #: /webrequest also covers /webrequest/apply and /files every file path. No
 #: trailing slash: nginx answers a bare /files with a 301 to /files/ when the
 #: location ends in one, and the API serves the root listing at /files.
-LONG_RUNNING_ROUTES = ("webrequest", "mcp", "files", "compile/files", "terminal/restart")
+LONG_RUNNING_ROUTES = (
+    "webrequest",
+    "mcp",
+    "files",
+    "compile/files",
+    "terminal/restart",
+    CALENDAR_PROXY_ROUTE,
+)
 
 
 def _feature_block(raw):
@@ -724,6 +735,15 @@ def main():
             print("Usage: config_helper.py nginx_conf <outpath>", file=sys.stderr)
             sys.exit(1)
         outpath = sys.argv[2]
+        sys.path.insert(0, _SHARED_DIR)
+        from runtime_durations import CALENDAR_RESPONSE_MARGIN_SECONDS, calendar_wait_seconds
+
+        # MCP's upstream client also reserves one margin beyond the API wait.
+        calendar_timeout = max(
+            LONG_PROXY_TIMEOUT_SECONDS,
+            calendar_wait_seconds(cfg) + 2 * CALENDAR_RESPONSE_MARGIN_SECONDS,
+        )
+        calendar_proxy_timeout = f"{calendar_timeout}s"
         terms = cfg.get("terminals", [])
         locs = []
         for t in terms:
@@ -756,10 +776,15 @@ def main():
                 # nginx's 60s default would cut these off mid-call and hand the
                 # caller an HTML 504 while the work carries on in the VM.
                 for route in LONG_RUNNING_ROUTES:
+                    timeout = (
+                        calendar_proxy_timeout
+                        if route in (CALENDAR_PROXY_ROUTE, MCP_ROUTE_PREFIX.strip("/"))
+                        else LONG_PROXY_TIMEOUT
+                    )
                     locs.append(
                         _terminal_location(
                             f"location {p}{route}", p, container, t["port"],
-                            read_timeout=LONG_PROXY_TIMEOUT,
+                            read_timeout=timeout,
                         )
                     )
 
@@ -787,7 +812,7 @@ def main():
             f"            proxy_set_header X-Forwarded-For $remote_addr;\n"
             f"            proxy_http_version 1.1;\n"
             f"            proxy_buffering off;\n"
-            f"            proxy_read_timeout 300s;\n"
+            f"            proxy_read_timeout {calendar_proxy_timeout};\n"
             f"        }}"
         )
         nginx_conf = (

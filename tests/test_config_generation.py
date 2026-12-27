@@ -166,7 +166,7 @@ def test_only_the_long_running_routes_wait_longer_than_nginx_default(
     long_routes = {
         f"location {prefix}{route}"
         for prefix in ("/acme/main/default/", "/acme/main/")
-        for route in ("webrequest", "mcp", "files", "compile/files", "terminal/restart")
+        for route in ("webrequest", "mcp", "files", "compile/files", "terminal/restart", "calendar")
     }
     other_routes = {
         k: v for k, v in blocks.items()
@@ -187,6 +187,25 @@ def test_only_the_long_running_routes_wait_longer_than_nginx_default(
     assert other_routes
     for name, block in other_routes.items():
         assert "proxy_read_timeout" not in block, f"{name} got a long timeout"
+
+
+def test_calendar_wait_extends_both_mcp_routes_and_calendar_only(
+    single_terminal_config, tmp_path, monkeypatch
+):
+    settings = yaml.safe_load(single_terminal_config.read_text(encoding="utf-8"))
+    settings["calendar"] = {"cold_wait_timeout": "8m30s"}
+    single_terminal_config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    helper = _load_config_helper_module()
+
+    content = _generate_nginx_conf(helper, single_terminal_config, tmp_path, monkeypatch)
+    blocks = dict(re.findall(r"        (location [^{]*?) \{(.*?)\n        \}", content, re.S))
+
+    assert "proxy_read_timeout 570s;" in blocks["location /mcp/"]
+    for prefix in ("/acme/main/default/", "/acme/main/"):
+        for route in ("calendar", "mcp"):
+            assert "proxy_read_timeout 570s;" in blocks[f"location {prefix}{route}"]
+        assert "proxy_read_timeout 300s;" in blocks[f"location {prefix}files"]
+        assert "proxy_read_timeout" not in blocks[f"location {prefix}"]
 
 
 def test_terminals_route_to_their_own_vm_container(tmp_path, monkeypatch):

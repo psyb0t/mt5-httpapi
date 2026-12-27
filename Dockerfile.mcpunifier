@@ -15,6 +15,7 @@ COPY requirements-mcpunifier.txt /app/
 RUN pip install --no-cache-dir -r requirements-mcpunifier.txt
 
 COPY mcpunifier /app/mcpunifier
+COPY runtime_durations.py /app/
 
 # Non-root: this service holds the API token and can reach every terminal, so
 # it runs with no more privilege than it needs.

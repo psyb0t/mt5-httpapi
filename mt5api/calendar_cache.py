@@ -15,12 +15,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mt5api.chartctl import command, paths, tpl_builder
-from mt5api.config import ACCOUNT, BASE_DIR, BROKER, CALENDAR_CACHE_ROOT, INSTANCE, TERMINAL_DIR
+from mt5api.config import (
+    ACCOUNT,
+    BASE_DIR,
+    BROKER,
+    CALENDAR_CACHE_ROOT,
+    CALENDAR_COLD_WAIT_SECONDS,
+    INSTANCE,
+    TERMINAL_DIR,
+)
 from mt5api.logger import log
 
 CACHE_TTL_SECONDS = 600
 RETRY_SECONDS = 30
-COLD_WAIT_SECONDS = 40
 EXPORT_TIMEOUT_SECONDS = 150
 COMMAND_TIMEOUT_SECONDS = 10
 EXPORT_POLL_SECONDS = 0.1
@@ -323,7 +330,7 @@ class CalendarCache:
                 if not started:
                     self.refresh_lock.release()
             if cached is None:
-                done.wait(COLD_WAIT_SECONDS)
+                done.wait(CALENDAR_COLD_WAIT_SECONDS)
                 cached = self._select(filters)
         if cached is not None:
             return cached

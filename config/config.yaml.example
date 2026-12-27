@@ -100,6 +100,10 @@ tailscale:
   auth_key: ""       # needed by the tailscale sidecar, which runs only once its docker-compose.yml block is uncommented
   login_server: ""   # Headscale login server URL; empty = Tailscale cloud
 
+# Economic calendar. Requires Chart Deployments on the terminal.
+calendar:
+  cold_wait_timeout: "40s"  # Initial HTTP wait. Accepts "1m30s" or nonnegative integer seconds.
+
 # Chart Deployments (chartctl): remote EA hosting. Stage .ex5/.set
 # artifacts and declare "run expert X with set Y on symbol S timeframe T"
 # as desired state; a resident loader EA (assets/experts/MT5ChartLoader.mq5,

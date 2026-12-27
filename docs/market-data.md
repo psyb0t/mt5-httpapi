@@ -332,7 +332,14 @@ curl --fail-with-body --get \
 
 The JSON includes `events`, `count`, `total`, `limit`, `offset`, `has_more`, `broker`, `account`, `instance`, `fetched_at` (UTC seconds) and `stale`. Omit both date bounds to page through all available history and scheduled releases. Use `fetched_at` to detect a refresh between pages. Each event includes `time` in UTC, the original `broker_time`, event details and numeric releases (missing fields are JSON null). The top-level `broker_utc_offset` is the offset measured with the snapshot. MT5 applies that offset to calendar rows across the whole archive, regardless of the offset in historical candles. [MetaQuotes calendar timing](https://www.mql5.com/en/book/advanced/calendar/calendar_cache_tester)
 
-Fresh pages read the SQLite index without opening a chart. When a snapshot expires, the route serves the last good export with `stale: true` while it refreshes. The first request waits up to 40 seconds. If the export is still running or MT5 is unavailable, the route returns `503 CALENDAR_UNAVAILABLE` with `Retry-After`. An ongoing export can finish in the background.
+Fresh pages read the SQLite index without opening a chart. When a snapshot expires, the route serves the last good export with `stale: true` while it refreshes. If there is no snapshot, the request that starts the export waits up to 40 seconds by default. Change the wait in `config/config.yaml`:
+
+```yaml
+calendar:
+  cold_wait_timeout: "1m30s"
+```
+
+The setting accepts duration strings or nonnegative integer seconds. Use `0s` to start a cold export and return immediately. If the export is still running when the wait ends, the route returns `503 CALENDAR_UNAVAILABLE` with `Retry-After`. Restart the stack with `make up` after changing the setting so the API and its proxy use the same value. The client should use a timeout longer than the configured wait.
 
 ### Manual CSV
 

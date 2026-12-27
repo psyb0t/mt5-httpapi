@@ -109,6 +109,7 @@ if [ ! -f "${DIR}/config/config.yaml" ]; then
 fi
 
 # Copy config
+cp "${DIR}/runtime_durations.py" "${DIR}/data/shared/runtime_durations.py"
 cp -a "${DIR}/config/config.yaml" "${DIR}/data/shared/config/config.yaml"
 echo "  copied config: config.yaml"
 # Copy optional extras (hosts, setup.bat) if present

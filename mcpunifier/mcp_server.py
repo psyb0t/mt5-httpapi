@@ -447,6 +447,7 @@ def build_mcp_server(settings: Settings, client: TerminalClient) -> FastMCP:
             query["importance"] = importance
         return await call_chartctl(
             broker, account, instance, "GET", "/calendar", query=query,
+            timeout=settings.calendar_request_timeout,
         )
 
     @mcp.tool()

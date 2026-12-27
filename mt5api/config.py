@@ -1,11 +1,12 @@
 import argparse
 import logging
-import math
 import os
 import re
 from datetime import datetime
 
 import MetaTrader5 as mt5
+
+from runtime_durations import calendar_wait_seconds, parse_duration_to_seconds
 
 from mt5api import terminal_mcp
 from mt5api.clock_rules import (
@@ -75,63 +76,6 @@ def _parse_args():
     )
     args, _ = parser.parse_known_args()
     return args
-
-
-_DURATION_RE = re.compile(
-    r"^\s*(?P<sign>[+-])?\s*"
-    r"(?:(?P<d>\d+(?:\.\d+)?)\s*d)?\s*"
-    r"(?:(?P<h>\d+(?:\.\d+)?)\s*h)?\s*"
-    r"(?:(?P<m>\d+(?:\.\d+)?)\s*m)?\s*"
-    r"(?:(?P<s>\d+(?:\.\d+)?)\s*s)?\s*$",
-    re.IGNORECASE,
-)
-
-
-def parse_duration_to_seconds(value):
-    """Parse '3d', '3h', '3h30m', '-2h', '90m', '0' into integer seconds.
-
-    Bare numbers (e.g. '3' or '3.5' or 3) are interpreted as HOURS for
-    convenience — most brokers run on whole-hour offsets.
-    """
-    if value is None or value == "":
-        return 0
-    if isinstance(value, (int, float)):
-        f = float(value)
-        if not math.isfinite(f):
-            raise ValueError(f"Invalid duration: {value!r}. Must be finite.")
-        return int(round(f * 3600))
-    s = str(value).strip()
-    if not s:
-        return 0
-    # Bare number → hours.
-    try:
-        f = float(s)
-    except ValueError:
-        f = None
-    if f is not None:
-        if not math.isfinite(f):
-            raise ValueError(f"Invalid duration: {value!r}. Must be finite.")
-        return int(round(f * 3600))
-    m = _DURATION_RE.match(s)
-    if not m or not (m.group("d") or m.group("h") or m.group("m") or m.group("s")):
-        raise ValueError(
-            f"Invalid duration: {value!r}. "
-            "Use '3d', '3h', '3h30m', '-2h', '90m', or a bare number (hours)."
-        )
-    d = float(m.group("d") or 0)
-    h = float(m.group("h") or 0)
-    minutes = float(m.group("m") or 0)
-    secs = float(m.group("s") or 0)
-    total = d * 86400 + h * 3600 + minutes * 60 + secs
-    # The unit path needs the same finiteness guard as the bare-number paths:
-    # the regex accepts arbitrarily many digits, so a ~400-digit hours value
-    # makes float() return inf and int(round(inf)) raise an uncaught
-    # OverflowError — a 500 where the caller should get a 400.
-    if not math.isfinite(total):
-        raise ValueError(f"Invalid duration: {value!r}. Must be finite.")
-    if m.group("sign") == "-":
-        total = -total
-    return int(round(total))
 
 
 def normalize_instance(value):
@@ -776,8 +720,11 @@ TERMINAL_DIR = os.path.dirname(TERMINAL_PATH)
 INI_FILE = os.path.join(TERMINAL_DIR, "mt5start.ini")
 # SQLite WAL must stay on the guest's own filesystem, away from the shared mount.
 CALENDAR_CACHE_ROOT = os.path.join(
-    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local"), "mt5-httpapi", "calendar",
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local"),
+    "mt5-httpapi",
+    "calendar",
 ) if os.name == "nt" else os.path.join(BASE_DIR, "data", "calendar")
+CALENDAR_COLD_WAIT_SECONDS = calendar_wait_seconds(load_yaml_config())
 
 
 # Chart Deployments (chartctl) — live-mode only feature. Global default from
