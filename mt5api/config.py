@@ -7,7 +7,6 @@ from datetime import datetime
 import MetaTrader5 as mt5
 
 from runtime_durations import (
-    calendar_live_poll_seconds,
     calendar_wait_seconds,
     parse_duration_to_seconds,
 )
@@ -722,12 +721,6 @@ for _c in _candidates:
 
 TERMINAL_DIR = os.path.dirname(TERMINAL_PATH)
 INI_FILE = os.path.join(TERMINAL_DIR, "mt5start.ini")
-# SQLite WAL must stay on the guest's own filesystem, away from the shared mount.
-CALENDAR_CACHE_ROOT = os.path.join(
-    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local"),
-    "mt5-httpapi",
-    "calendar",
-) if os.name == "nt" else os.path.join(BASE_DIR, "data", "calendar")
 CALENDAR_COLD_WAIT_SECONDS = calendar_wait_seconds(load_yaml_config())
 
 
@@ -762,11 +755,6 @@ def _chartctl_seconds(raw, default_text: str, floor: int) -> int:
     """
     parsed = parse_duration_to_seconds(str(raw or default_text))
     return max(floor, parsed or parse_duration_to_seconds(default_text))
-
-
-_calendar_cfg = feature_block(load_yaml_config().get("calendar"))
-CALENDAR_LIVE_ENABLED = CHARTCTL_ENABLED and _calendar_cfg.get("live_updates") is True
-CALENDAR_LIVE_POLL_SECONDS = calendar_live_poll_seconds(load_yaml_config())
 
 
 def _chartctl_bytes(raw, default: int, floor: int) -> int:

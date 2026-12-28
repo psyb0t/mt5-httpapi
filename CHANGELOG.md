@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v5.0.0]: 2026-12-28
+
+### Changed
+
+- **Query the MT5 calendar directly.** `GET /calendar` accepts comma-separated `event_ids` and a relative `since` window. Both calendar routes query MT5 on demand, and Chart Deployments enables both routes. The calendar watcher and its `live_updates` and `live_poll_interval` settings have been removed. Clients store their own results and use the MT5 `after` cursor for revisions. On `/calendar/updates`, date windows now filter by release time. Omit those date filters to catch revisions to older releases. See [Calendar API](docs/market-data.md#calendar-api).
+
 ## [v4.47.0]: 2026-12-28
 
 ### Added

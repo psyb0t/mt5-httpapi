@@ -102,9 +102,7 @@ tailscale:
 
 # Economic calendar. Requires Chart Deployments on the terminal.
 calendar:
-  live_updates: false       # Run a read-only calendar watcher on each enabled live terminal.
-  live_poll_interval: "10s"  # Positive duration or integer seconds.
-  cold_wait_timeout: "40s"  # Initial HTTP wait. Accepts "1m30s" or nonnegative integer seconds.
+  cold_wait_timeout: "40s"  # Wait for the terminal to answer a calendar query.
 
 # Chart Deployments (chartctl): remote EA hosting. Stage .ex5/.set
 # artifacts and declare "run expert X with set Y on symbol S timeframe T"

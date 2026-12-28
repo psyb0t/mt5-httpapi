@@ -6,7 +6,6 @@ import re
 from collections.abc import Mapping
 
 CALENDAR_COLD_WAIT_DEFAULT_SECONDS = 40
-CALENDAR_LIVE_POLL_DEFAULT_SECONDS = 10
 # Allow the terminal time to serialize before MCP gives up, then leave the
 # proxy time to return the unified MCP response.
 CALENDAR_RESPONSE_MARGIN_SECONDS = 30
@@ -95,7 +94,3 @@ def _calendar_seconds(config: Mapping, key: str, default: int, minimum: int) -> 
 
 def calendar_wait_seconds(config: Mapping) -> int:
     return _calendar_seconds(config, "cold_wait_timeout", CALENDAR_COLD_WAIT_DEFAULT_SECONDS, 0)
-
-
-def calendar_live_poll_seconds(config: Mapping) -> int:
-    return _calendar_seconds(config, "live_poll_interval", CALENDAR_LIVE_POLL_DEFAULT_SECONDS, 1)

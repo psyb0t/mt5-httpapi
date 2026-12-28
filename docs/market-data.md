@@ -312,11 +312,12 @@ Responses are gzip-compressed when the client sends `Accept-Encoding: gzip`, typ
 
 ### Calendar API
 
-Call `GET /<broker>/<account>[/<instance>]/calendar` on a live-mode terminal with [Chart Deployments](chart-deployments.md) enabled. Startup builds the read-only exporter alongside the chart loader. A cold or expired request opens a temporary chart, exports the terminal's full calendar, and closes the chart. The cache uses SQLite on the Windows guest disk and refreshes on demand after ten minutes. Each broker, account and instance has its own cache, so one terminal's data cannot overwrite another's. The File API is only needed for manual CSV downloads.
+Call `GET /<broker>/<account>[/<instance>]/calendar` on a live-mode terminal with [Chart Deployments](chart-deployments.md) enabled. Each request queries that terminal on a temporary read-only chart and closes the chart afterward. The API deletes the temporary export after the request. Store any history you need in your application.
 
 ```bash
 curl --fail-with-body --get \
-  -H "Authorization: Bearer $MT5_API_TOKEN" \
+  --header "Authorization: Bearer $MT5_API_TOKEN" \
+  --data-urlencode "event_ids=100,101" \
   --data-urlencode "from=2026-12-14T00:00:00Z" \
   --data-urlencode "to=2026-12-20T23:59:59Z" \
   --data-urlencode "currency=USD" \
@@ -325,50 +326,32 @@ curl --fail-with-body --get \
 
 | Query parameter | Meaning |
 | --- | --- |
-| `from`, `to` | Optional inclusive UTC bounds. Use an ISO 8601 datetime with a timezone, Unix seconds, or the same `YYYY_MM_DD[_HH_MM_SS]` format as rates. A date by itself means midnight. Either bound can be omitted. |
+| `event_ids` | Comma-separated MT5 `event_id` values. Each ID selects an event type and its releases. |
+| `from`, `to` | Optional inclusive UTC release-time bounds. Use an ISO 8601 datetime with a timezone, Unix seconds, or the same `YYYY_MM_DD[_HH_MM_SS]` format as rates. A date by itself means midnight. |
+| `since` | Relative release-time window, such as `30m` or `1h30m`. When used with `from`, the later bound applies. |
 | `currency`, `country` | Optional three-letter currency and two-letter country codes. |
 | `importance` | Optional MT5 importance value. Use 0 for none, 1 for low, 2 for moderate or 3 for high. |
 | `limit`, `offset` | Page size from 1 to 10,000 (default 1,000) and zero-based offset (default 0). |
 
-The JSON includes `events`, `count`, `total`, `limit`, `offset`, `has_more`, `broker`, `account`, `instance`, `fetched_at` (UTC seconds) and `stale`. Omit both date bounds to page through all available history and scheduled releases. Use `fetched_at` to detect a refresh between pages. Each event includes `time` in UTC, the original `broker_time`, event details and numeric releases (missing fields are JSON null). The top-level `broker_utc_offset` is the offset measured with the snapshot. MT5 applies that offset to calendar rows across the whole archive, regardless of the offset in historical candles. [MetaQuotes calendar timing](https://www.mql5.com/en/book/advanced/calendar/calendar_cache_tester)
+Each response includes `events`, `count`, `total`, `limit`, `offset`, `has_more`, `broker`, `account`, `instance` and `fetched_at` (UTC seconds). The compatibility field `stale` is false on a successful query. Each page requests current data from MT5 and may reflect intervening revisions. Each event includes `time` in UTC, its original `broker_time` and the current release values. Missing values are JSON null. The top-level `broker_utc_offset` is what the terminal measured during that query. [MetaQuotes calendar timing](https://www.mql5.com/en/book/advanced/calendar/calendar_cache_tester)
 
-Fresh pages read the SQLite index without opening a chart. When a snapshot expires, the route serves the last good export with `stale: true` while it refreshes. If there is no snapshot, the request that starts the export waits up to 40 seconds by default. Change the wait in `config/config.yaml`:
-
-```yaml
-calendar:
-  cold_wait_timeout: "1m30s"
-```
-
-The setting accepts duration strings or nonnegative integer seconds. Use `0s` to start a cold export and return immediately. If the export is still running when the wait ends, the route returns `503 CALENDAR_UNAVAILABLE` with `Retry-After`. Restart the stack with `make up` after changing the setting so the API and its proxy use the same value. The client should use a timeout longer than the configured wait.
+The terminal has up to 40 seconds by default to answer each request. Set `calendar.cold_wait_timeout` in `config/config.yaml` to a duration such as `1m30s` or an integer number of seconds. Zero uses the default. The API returns HTTP 503 with `Retry-After` if the query times out or the terminal is already running a calendar query. A narrow date range or an event ID list avoids loading the full calendar.
 
 ### Live calendar updates
 
-Set `calendar.live_updates: true` in `config/config.yaml` and restart the deployment with [Chart Deployments](chart-deployments.md) enabled. Each live terminal runs a separate read-only watcher. It checks MT5 for changes every 10 seconds by default. Change `calendar.live_poll_interval` to a positive duration such as `5s` or to an integer number of seconds. The update can arrive on the first poll after MT5 receives it. MT5 can receive a number after its scheduled release time.
-
-Poll `GET /calendar/updates` for the event types you care about. The request returns changes the watcher has already collected.
+Use `GET /calendar/updates` to ask MT5 for its current cursor. Pass that cursor back as `after` to query changes since your last successful request.
 
 ```bash
 curl --fail-with-body --get \
   --header "Authorization: Bearer $MT5_API_TOKEN" \
-  --data-urlencode "event_ids=100,101,102" \
-  --data-urlencode "since=30m" \
+  --data-urlencode "event_ids=100,101" \
+  --data-urlencode "after=$CURSOR" \
   "$MT5_API_URL/calendar/updates"
 ```
 
-| Parameter | Meaning |
-| --- | --- |
-| `event_ids` | Comma-separated MT5 `event_id` values from the calendar. Each ID selects an event type and all its matching releases. |
-| `from` | Inclusive start of the observation window. Uses the same datetime formats as `GET /calendar`, including ISO 8601 with a timezone, Unix seconds, and `YYYY_MM_DD[_HH_MM_SS]`. |
-| `since` | A window relative to the request time, such as `30m` or `1h30m`. With `from`, the later bound applies. |
-| `after` | Optional cursor from a previous response. The API returns changes strictly after this cursor, subject to the supplied filters. |
+Keep each cursor as a string and use it with the same terminal and filters. Store the returned changes by `value_id`, then save the new `cursor`. MT5 can report only the latest state of a release that changed several times between requests. A plain request, or `after=0` without filters, returns the current cursor and an empty `changes` list. A filtered request without a cursor returns the matching current rows and a cursor for later requests. With a cursor, the optional `from`, `to`, and `since` filters still refer to release time. Omit those time filters to receive revisions to older releases.
 
-`from` and `since` filter when the watcher **saw the change**, so a revision to an older release can appear in the current window. Use `GET /calendar` for scheduled release times. A matching row in a filtered response includes its own `observed_at` and `broker_utc_offset` because a page can contain several batches.
-
-Poll with the same window to look back on each request. Save the cursor after processing the response and send it as `after` on your next poll to continue from that batch. At the end of the feed, the API returns the same cursor and an empty `changes` list. When `has_more` is true, use the returned cursor to fetch the next page immediately. Keep `from` fixed during a page walk if you need a fixed window. A request without arguments returns the current cursor and an empty `changes` list. Use `after=0` to replay the batches on disk from the start.
-
-Changes use the same event fields as the snapshot. A release can appear again when its actual value or another field changes. MT5 can report only the latest state of an event that changes several times between polls. To load historical and scheduled events, get the initial cursor before requesting [the calendar snapshot](#calendar-api), then apply changes by `value_id`.
-
-The top-level `observed_at` and `broker_utc_offset` describe the last batch read by the request. `last_checked_at` is the latest successful poll, even if it found no changes. Timestamps are UTC Unix seconds. `live: false` means the watcher missed three poll intervals. Back off and retry with the last processed cursor. A feed that has yet to start returns HTTP 503 with `Retry-After`. The API returns HTTP 409 if the cursor is ahead of the terminal's feed. If the terminal's stored feed was rebuilt, fetch a new cursor and snapshot.
+`last_checked_at` is the UTC Unix time of this query. `observed_at` and `broker_utc_offset` describe the returned rows when present. The terminal returns the matching changes in one response. If the supplied cursor is ahead of the terminal's current cursor, the API returns HTTP 409. Get a fresh cursor and reload any rows your application needs.
 
 ### Manual CSV
 

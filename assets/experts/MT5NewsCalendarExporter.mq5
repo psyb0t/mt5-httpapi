@@ -1,7 +1,5 @@
-#ifndef CALENDAR_WATCHER
 #property strict
 #property description "Exports the MT5 economic calendar to a UTF-8 CSV without trading."
-#endif
 
 #define UNBOUNDED 0
 const int RANGE_SECONDS = 28 * 86400;
@@ -19,6 +17,14 @@ input datetime InpFrom = UNBOUNDED; // Broker time, inclusive. Zero starts at th
 input datetime InpTo = UNBOUNDED;   // Broker time, inclusive. Zero includes scheduled releases.
 input string InpExportName = "calendar"; // CSV name without extension.
 input bool InpApiExport = false; // Set by the API on its disposable chart.
+input long InpApiFromUTC = -1;
+input long InpApiToUTC = -1;
+input string InpApiEventIds = "";
+input string InpApiCountry = "";
+input string InpApiCurrency = "";
+input bool InpApiCaptureCursor = false;
+input bool InpApiCursorOnly = false;
+input string InpApiAfter = "0";
 
 struct ExportStats {
     int written;
@@ -123,8 +129,13 @@ bool ExportRange(const int handle, const datetime from, const datetime to, Expor
     datetime queryFrom = from > UNBOUNDED ? from - 1 : UNBOUNDED;
     datetime queryTo = to == UNBOUNDED ? UNBOUNDED : to + 1;
     ResetLastError();
-    int count = CalendarValueHistory(values, queryFrom, queryTo);
+    int count = CalendarValueHistory(values, queryFrom, queryTo,
+                                     InpApiExport ? InpApiCountry : "",
+                                     InpApiExport ? InpApiCurrency : "");
     int error = GetLastError();
+    if (InpApiExport && error == ERR_CALENDAR_NO_DATA) {
+        return true;
+    }
     if (count < 0 || error != 0) {
         if (to != UNBOUNDED && to - from >= MIN_RETRY_RANGE_SECONDS &&
             (error == ERR_CALENDAR_TIMEOUT || error == ERR_CALENDAR_MORE_DATA)) {
@@ -149,9 +160,9 @@ bool ExportRange(const int handle, const datetime from, const datetime to, Expor
     return true;
 }
 
-bool ExportValues(const int handle, const datetime serverNow, ExportStats &stats) {
-    datetime from = InpFrom;
-    datetime historyEnd = InpTo == UNBOUNDED ? serverNow : InpTo;
+bool ExportValues(const int handle, datetime from, const datetime end,
+                  const datetime serverNow, ExportStats &stats) {
+    datetime historyEnd = end == UNBOUNDED ? serverNow : end;
     while (from <= historyEnd) {
         if (IsStopped()) {
             return false;
@@ -165,17 +176,158 @@ bool ExportValues(const int handle, const datetime serverNow, ExportStats &stats
         }
         from = to + 1;
     }
-    return InpTo != UNBOUNDED || (!IsStopped() && ExportRange(handle, from, UNBOUNDED, stats));
+    return end != UNBOUNDED || (!IsStopped() && ExportRange(handle, from, UNBOUNDED, stats));
 }
 
-bool WriteSnapshotClock(const int handle, const datetime serverNow, const datetime utcNow) {
+bool ParseUnsigned(const string text, ulong &result) {
+    result = 0;
+    for (int i = 0; i < StringLen(text); i++) {
+        ushort c = StringGetCharacter(text, i);
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        ulong digit = c - '0';
+        if (result > (ULONG_MAX - digit) / 10) {
+            return false;
+        }
+        result = result * 10 + digit;
+    }
+    return StringLen(text) > 0;
+}
+
+bool ContainsEvent(const ulong &ids[], const ulong eventId) {
+    if (ArraySize(ids) == 0) {
+        return true;
+    }
+    for (int i = 0; i < ArraySize(ids); i++) {
+        if (ids[i] == eventId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ReadHeadCursor(const datetime serverNow, ulong &cursor) {
+    MqlCalendarValue values[];
+    ResetLastError();
+    int count = CalendarValueLast(cursor, values);
+    int error = GetLastError();
+    if (count < 0 || error != 0) {
+        PrintFormat("news_calendar cursor_query_failed error=%d", error);
+        return false;
+    }
+    if (cursor != 0) {
+        return true;
+    }
+    // A cold terminal can return a zero cursor until its calendar is loaded.
+    ResetLastError();
+    count = CalendarValueHistory(values, serverNow - MIN_RETRY_RANGE_SECONDS, 0);
+    error = GetLastError();
+    if (count < 0 || error != 0) {
+        PrintFormat("news_calendar cursor_warmup_failed error=%d", error);
+        return false;
+    }
+    ResetLastError();
+    count = CalendarValueLast(cursor, values);
+    error = GetLastError();
+    if (count < 0 || error != 0 || cursor == 0) {
+        PrintFormat("news_calendar cursor_unavailable error=%d", error);
+        return false;
+    }
+    return true;
+}
+
+bool ExportApiQuery(const int handle, const datetime serverNow, const datetime utcNow,
+                    ExportStats &stats) {
     long measured = serverNow - utcNow;
     int offset = (int)MathRound((double)measured / SECONDS_PER_MINUTE) * SECONDS_PER_MINUTE;
     if (MathAbs(measured - offset) > MAX_CLOCK_SKEW_SECONDS || MathAbs(offset) > MAX_OFFSET_SECONDS) {
-        Print("news_calendar snapshot_clock_unavailable");
+        Print("news_calendar query_clock_unavailable");
         return false;
     }
-    return WriteCsv(handle, StringFormat("mt5-calendar-v1,%I64d,%d\r\n", (long)utcNow, offset));
+
+    ulong after;
+    if (!ParseUnsigned(InpApiAfter, after)) {
+        return false;
+    }
+    string idTexts[];
+    ulong ids[];
+    if (InpApiEventIds != "") {
+        int count = StringSplit(InpApiEventIds, ',', idTexts);
+        if (count <= 0 || ArrayResize(ids, count) != count) {
+            return false;
+        }
+        for (int i = 0; i < count; i++) {
+            if (!ParseUnsigned(idTexts[i], ids[i]) || ids[i] == 0) {
+                return false;
+            }
+        }
+    }
+
+    ulong cursor = 0;
+    MqlCalendarValue changes[];
+    int changeCount = 0;
+    if (InpApiCaptureCursor && !ReadHeadCursor(serverNow, cursor)) {
+        return false;
+    }
+    if (after > 0 && after < cursor) {
+        ulong next = after;
+        ResetLastError();
+        changeCount = CalendarValueLast(next, changes, InpApiCountry, InpApiCurrency);
+        int error = GetLastError();
+        if (changeCount < 0 || error != 0 || next < cursor) {
+            PrintFormat("news_calendar delta_query_failed error=%d", error);
+            return false;
+        }
+        cursor = next;
+    }
+    if (!WriteCsv(handle, StringFormat("mt5-calendar-v2,%I64d,%d,%I64u\r\n",
+                                       (long)utcNow, offset, cursor))
+        || !WriteCsv(handle, CSV_HEADER)) {
+        return false;
+    }
+    if (after > 0 || InpApiCursorOnly) {
+        for (int i = 0; i < changeCount; i++) {
+            if (ContainsEvent(ids, changes[i].event_id)) {
+                if (!WriteValue(handle, changes[i], stats)) {
+                    return false;
+                }
+                stats.written++;
+            }
+        }
+        return true;
+    }
+
+    datetime from = InpApiFromUTC < 0 ? UNBOUNDED : (datetime)MathMax(0, InpApiFromUTC + offset);
+    datetime to = InpApiToUTC < 0 ? UNBOUNDED : (datetime)MathMax(1, InpApiToUTC + offset);
+    if (ArraySize(ids) == 0) {
+        return ExportValues(handle, from, to, serverNow, stats);
+    }
+    for (int i = 0; i < ArraySize(ids); i++) {
+        MqlCalendarValue values[];
+        datetime right = to == UNBOUNDED ? UNBOUNDED : to + 1;
+        datetime left = from == UNBOUNDED ? UNBOUNDED : from - 1;
+        ResetLastError();
+        int count = CalendarValueHistoryByEvent(ids[i], values, left, right);
+        int error = GetLastError();
+        if (error == ERR_CALENDAR_NO_DATA) {
+            continue;
+        }
+        if (count < 0 || error != 0) {
+            PrintFormat("news_calendar event_query_failed event_id=%I64u error=%d", ids[i], error);
+            return false;
+        }
+        for (int j = 0; j < count; j++) {
+            if (values[j].time < from || (to != UNBOUNDED && values[j].time > to)) {
+                continue;
+            }
+            if (!WriteValue(handle, values[j], stats)) {
+                return false;
+            }
+            stats.written++;
+        }
+    }
+    return true;
 }
 
 void ReportApiFailure() {
@@ -211,8 +363,10 @@ bool ExportCalendar(const datetime serverNow) {
     ExportStats stats = {0, 0};
     datetime utcNow = TimeGMT();
     PrintFormat("news_calendar export_started from=%I64d to=%I64d", (long)InpFrom, (long)InpTo);
-    bool complete = (!InpApiExport || WriteSnapshotClock(handle, serverNow, utcNow))
-        && WriteCsv(handle, CSV_HEADER) && ExportValues(handle, serverNow, stats) && !IsStopped();
+    bool complete = (InpApiExport
+        ? ExportApiQuery(handle, serverNow, utcNow, stats)
+        : WriteCsv(handle, CSV_HEADER) && ExportValues(handle, InpFrom, InpTo, serverNow, stats))
+        && !IsStopped();
     if (InpApiExport && complete) {
         long offsetBefore = serverNow - utcNow;
         long offsetAfter = TimeTradeServer() - TimeGMT();
@@ -243,7 +397,6 @@ bool ExportCalendar(const datetime serverNow) {
     return false;
 }
 
-#ifndef CALENDAR_WATCHER
 int OnInit() {
     if (MQLInfoInteger(MQL_TESTER)) {
         Print("news_calendar requires a connected chart terminal outside the Strategy Tester");
@@ -284,4 +437,3 @@ void OnTimer() {
 void OnDeinit(const int reason) {
     EventKillTimer();
 }
-#endif

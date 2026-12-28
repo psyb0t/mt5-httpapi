@@ -178,9 +178,9 @@ Key symbol fields: `bid`, `ask`, `digits`, `point`, `trade_contract_size`, `trad
 
 ### Economic calendar
 
-Use `GET /calendar` or `get_calendar` on the selected live-mode terminal with Chart Deployments enabled. Leave both date bounds out to page through all available dates. Set inclusive `from` and `to` to UTC datetimes or Unix seconds, and pass `currency`, `country` or `importance` when needed. Start with `limit=1000&offset=0`; advance the offset while `has_more` is true and watch `fetched_at` for a new snapshot. Events carry UTC `time` and the original `broker_time`. On cache misses the service opens and closes its own temporary read-only chart. Treat `stale: true` as last known data. Compare accounts by calling each terminal separately.
+Use `GET /calendar` or `get_calendar` on a live terminal with Chart Deployments enabled. Each request queries MT5 directly. Filter by comma-separated `event_ids`, UTC `from` and `to`, a recent release window such as `since=30m`, currency, country or importance. Advance `offset` while `has_more` is true. Events include UTC `time` and the original `broker_time`. Compare accounts by calling each terminal separately.
 
-For releases as they arrive, poll `GET /calendar/updates?event_ids=100,101&since=30m` on a terminal with `calendar.live_updates: true`. Use `from` for an absolute observation time in the usual calendar datetime format. Keep the last processed cursor for that terminal and pass it as `after` to resume after disconnecting. Use `live` and `last_checked_at` to detect a stalled watcher. See [Live calendar updates](https://psyb0t.github.io/mt5-httpapi/market-data/#live-calendar-updates).
+For revisions, obtain a cursor from `GET /calendar/updates` and pass it as `after` on subsequent queries. Store events by `value_id` and save the cursor after applying the response. A release-time filter can exclude revisions to older releases. See [Live calendar updates](https://psyb0t.github.io/mt5-httpapi/market-data/#live-calendar-updates).
 
 ### Technical analysis
 

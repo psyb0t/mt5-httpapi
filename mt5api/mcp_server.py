@@ -558,17 +558,20 @@ def _register_chartctl_tools(mcp: FastMCP) -> None:
         importance: int | None = None,
         limit: int = 1000,
         offset: int = 0,
+        event_ids: str = "",
+        since: str = "",
     ) -> dict[str, Any]:
-        """Get this terminal's MT5 economic calendar. A cold or expired cache runs
-        the read-only exporter on a temporary chart. from_/to are inclusive UTC
-        ISO datetimes, Unix seconds or YYYY_MM_DD[_HH_MM_SS]. Omit both for the
-        full date range. Filter by country (2 letters), currency (3 letters) or
-        importance (0 to 3). Page in time order with limit (1 to 10000) and offset.
-        Returns events, cache age information and an indicator for more pages.
+        """Query this terminal's MT5 economic calendar on a temporary read-only chart.
+        from_/to are inclusive UTC ISO datetimes, Unix seconds or YYYY_MM_DD[_HH_MM_SS].
+        since is a recent release window such as 30m. event_ids is a comma-separated
+        list of MT5 event IDs. Also filter by country (2 letters), currency (3 letters)
+        or importance (0 to 3). Page in time order with limit (1 to 10000) and offset.
+        Returns current events and an indicator for more pages.
         """
         query = {"limit": limit, "offset": offset}
         query.update({key: value for key, value in (
             ("from", from_), ("to", to), ("country", country), ("currency", currency),
+            ("event_ids", event_ids), ("since", since),
         ) if value})
         if importance is not None:
             query["importance"] = importance

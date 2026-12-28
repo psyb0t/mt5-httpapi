@@ -142,9 +142,7 @@ command answers `"status": "error"` with `error_code` (`SCREENSHOT_FAILED`,
 charts list), the cleanup escape hatch for charts the loader cannot
 attribute. The loader refuses (`CLOSE_REFUSED`) to close its own chart.
 
-`calendar_export` is internal to the calendar route. The API stages `cal_<16 lowercase hex digits>.tpl` and sends a matching `job_id`. The loader opens a fresh chart using its own symbol and period, applies the template and returns the chart ID. It refuses overlapping calendar commands and closes a chart that outlives the export deadline. The exporter writes its clock and completed rows to `chartctl/calendar/<job_id>.csv`, or creates a `.failed` marker on failure, then closes its chart. The API removes its temporary files after ingesting the snapshot into SQLite.
-
-The API adds an internal `calendar_live` desired deployment when live updates are enabled. Its read-only expert runs separately from disposable snapshot exports. The watcher writes immutable `chartctl/calendar-live/changes_<cursor>.csv` batches using the same clock header and row format as the snapshot exporter. It publishes `heartbeat.txt` with the UTC poll time and cursor only after a successful poll and any batch write. On restart it resumes from the newest completed batch on disk. Disabling live updates removes the desired chart and stops polling. The batch files remain on disk.
+`calendar_export` is internal to the calendar route. The API stages `cal_<16 lowercase hex digits>.tpl` and sends a matching `job_id`. The loader opens a fresh chart using its own symbol and period, applies the template and returns the chart ID. It refuses overlapping calendar commands and closes a chart that outlives the export deadline. The exporter writes its clock and completed rows to `chartctl/calendar/<job_id>.csv`, or creates a `.failed` marker on failure, then closes its chart. The API reads the temporary CSV to build the HTTP response and removes the CSV and template. API queries use the `mt5-calendar-v2` header with the UTC query time, broker offset and MT5 change cursor.
 
 
 ---

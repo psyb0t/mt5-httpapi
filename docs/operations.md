@@ -78,7 +78,7 @@ To check the [economic calendar API](market-data.md#calendar-api), point the liv
 make test-live LIVE_TESTS=tests/live/test_calendar.py
 ```
 
-The test waits for a fresh snapshot, checks combined date, country, currency and importance filters, and verifies that the filtered pages reuse the snapshot and the original charts stay open. Run it before other calendar requests on a terminal with an empty cache to exercise the temporary chart and exporter. It places no orders.
+The test checks a direct calendar query with event ID, date, country, currency and importance filters. It verifies that the API closes its temporary charts and leaves the original charts open. It places no orders.
 
 Other target settings: `MT5_LIVE_INSTANCE` picks a terminal clone (default `default`), `MT5_LIVE_TIMEFRAME` sets the timeframe of the Chart Deployments test deployment (default `M15`), `MT5_LIVE_COMPILE_WORK_DEPTH` / `MT5_LIVE_COMPILE_INCLUDE_DEPTH` are read by [`tests/live/test_compile_reach.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/live/test_compile_reach.py), and `MT5_LIVE_MAX_BARS` is the `max_bars` that `config.yaml` sets for the target: [`tests/live/test_history_depth.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/live/test_history_depth.py) then checks that `GET /terminal` reports it as `maxbars`, and skips that check when it is empty.
 
