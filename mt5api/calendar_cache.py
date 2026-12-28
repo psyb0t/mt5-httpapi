@@ -112,7 +112,7 @@ class CalendarFilter:
     offset: int
 
 
-def _snapshot_header(reader) -> tuple[int, int]:
+def read_calendar_header(reader) -> tuple[int, int]:
     header = next(reader, ())
     if len(header) != 3 or header[0] != EXPORT_FORMAT:
         raise InvalidExport("missing calendar snapshot clock")
@@ -126,7 +126,7 @@ def _snapshot_header(reader) -> tuple[int, int]:
     return fetched, offset
 
 
-def _rows(reader, offset: int):
+def read_calendar_rows(reader, offset: int):
     for line in reader:
         if len(line) != len(COLUMNS):
             raise InvalidExport("invalid calendar row width")
@@ -155,9 +155,14 @@ def _rows(reader, offset: int):
             raise InvalidExport("missing calendar release identity or timestamp")
         timestamp = raw_time - offset
         payload["time"] = timestamp
+        yield payload
+
+
+def _db_rows(reader, offset: int):
+    for payload in read_calendar_rows(reader, offset):
         yield (
-            str(value_id),
-            timestamp,
+            str(payload["value_id"]),
+            payload["time"],
             payload["currency"],
             payload["country"],
             payload["importance"],
@@ -242,13 +247,13 @@ class CalendarCache:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with path.open(encoding="utf-8-sig", newline="") as file, closing(self._connect()) as db:
             reader = csv.reader(file, strict=True)
-            fetched, offset = _snapshot_header(reader)
+            fetched, offset = read_calendar_header(reader)
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
             with db:
                 db.execute("DELETE FROM events")
                 db.executemany(
-                    "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)", _rows(reader, offset)
+                    "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)", _db_rows(reader, offset)
                 )
                 db.execute("INSERT OR REPLACE INTO snapshot VALUES (1, ?, ?)", (fetched, offset))
 

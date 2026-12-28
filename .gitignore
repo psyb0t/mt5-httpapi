@@ -25,6 +25,7 @@ assets/experts/*
 !assets/experts/MT5SystemWarmup.mq5
 !assets/experts/MT5ChartLoader.mq5
 !assets/experts/MT5NewsCalendarExporter.mq5
+!assets/experts/MT5NewsCalendarWatcher.mq5
 !assets/experts/include
 !assets/experts/include/ChartControl.mqh
 assets/sets/*

@@ -341,6 +341,35 @@ calendar:
 
 The setting accepts duration strings or nonnegative integer seconds. Use `0s` to start a cold export and return immediately. If the export is still running when the wait ends, the route returns `503 CALENDAR_UNAVAILABLE` with `Retry-After`. Restart the stack with `make up` after changing the setting so the API and its proxy use the same value. The client should use a timeout longer than the configured wait.
 
+### Live calendar updates
+
+Set `calendar.live_updates: true` in `config/config.yaml` and restart the deployment with [Chart Deployments](chart-deployments.md) enabled. Each live terminal runs a separate read-only watcher. It checks MT5 for changes every 10 seconds by default. Change `calendar.live_poll_interval` to a positive duration such as `5s` or to an integer number of seconds. The update can arrive on the first poll after MT5 receives it. MT5 can receive a number after its scheduled release time.
+
+Poll `GET /calendar/updates` for the event types you care about. The request returns changes the watcher has already collected.
+
+```bash
+curl --fail-with-body --get \
+  --header "Authorization: Bearer $MT5_API_TOKEN" \
+  --data-urlencode "event_ids=100,101,102" \
+  --data-urlencode "since=30m" \
+  "$MT5_API_URL/calendar/updates"
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `event_ids` | Comma-separated MT5 `event_id` values from the calendar. Each ID selects an event type and all its matching releases. |
+| `from` | Inclusive start of the observation window. Uses the same datetime formats as `GET /calendar`, including ISO 8601 with a timezone, Unix seconds, and `YYYY_MM_DD[_HH_MM_SS]`. |
+| `since` | A window relative to the request time, such as `30m` or `1h30m`. With `from`, the later bound applies. |
+| `after` | Optional cursor from a previous response. The API returns changes strictly after this cursor, subject to the supplied filters. |
+
+`from` and `since` filter when the watcher **saw the change**, so a revision to an older release can appear in the current window. Use `GET /calendar` for scheduled release times. A matching row in a filtered response includes its own `observed_at` and `broker_utc_offset` because a page can contain several batches.
+
+Poll with the same window to look back on each request. Save the cursor after processing the response and send it as `after` on your next poll to continue from that batch. At the end of the feed, the API returns the same cursor and an empty `changes` list. When `has_more` is true, use the returned cursor to fetch the next page immediately. Keep `from` fixed during a page walk if you need a fixed window. A request without arguments returns the current cursor and an empty `changes` list. Use `after=0` to replay the batches on disk from the start.
+
+Changes use the same event fields as the snapshot. A release can appear again when its actual value or another field changes. MT5 can report only the latest state of an event that changes several times between polls. To load historical and scheduled events, get the initial cursor before requesting [the calendar snapshot](#calendar-api), then apply changes by `value_id`.
+
+The top-level `observed_at` and `broker_utc_offset` describe the last batch read by the request. `last_checked_at` is the latest successful poll, even if it found no changes. Timestamps are UTC Unix seconds. `live: false` means the watcher missed three poll intervals. Back off and retry with the last processed cursor. A feed that has yet to start returns HTTP 503 with `Retry-After`. The API returns HTTP 409 if the cursor is ahead of the terminal's feed. If the terminal's stored feed was rebuilt, fetch a new cursor and snapshot.
+
 ### Manual CSV
 
 The [MT5 News Calendar Exporter](https://github.com/psyb0t/mt5-httpapi/blob/master/assets/experts/MT5NewsCalendarExporter.mq5) reads the economic calendar from a connected MT5 chart. Compile the standalone source in MetaEditor or through [POST /compile](compiling.md). Attach the compiled expert to an unused chart, or stage and attach it through [Chart Deployments](chart-deployments.md). It places no orders and runs once per attachment or input change.

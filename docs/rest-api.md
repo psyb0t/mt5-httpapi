@@ -58,6 +58,7 @@ Every path below goes after `/<broker>/<account>[/<instance>]`.
 | `/ping`, `/error`, `/busy`, `/terminal`, `/terminal/init`, `/terminal/shutdown`, `/terminal/restart`, `/account` | This page |
 | `/symbols`, `/symbols/import`, `/symbols/:symbol`, `/symbols/:symbol/tick`, `/symbols/:symbol/rates`, `/symbols/:symbol/rates/ta`, `/symbols/:symbol/ticks` | [Market data](market-data.md) |
 | `/calendar` (only with `chartctl.enabled`, live mode) | [Economic calendar](market-data.md#calendar-api) |
+| `/calendar/updates` (Chart Deployments, live watcher enabled) | [Live calendar updates](market-data.md#live-calendar-updates) |
 | `/positions`, `/positions/:ticket`, `/orders`, `/orders/:ticket`, `/history/orders`, `/history/deals` | [Trading and history](trading-and-history.md) |
 | `/backtest`, `/backtest/build-ini`, `/backtest/build-set`, `/backtest/:job_id`, `/backtest/:job_id/report`, `/backtest/:job_id/log`, `/backtest/:job_id/tail`, `/backtest/:job_id/cancel` | [Backtesting](backtesting.md) |
 | `/compile` | [Compiling MQL5](compiling.md) |

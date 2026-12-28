@@ -32,6 +32,8 @@ _LOCK = threading.Lock()
 _STATE: dict | None = None  # {"revision": int, "deployments": {id: {...}}}
 
 PROTOCOL_VERSION = 1
+CALENDAR_WATCH_ID = "calendar_live"
+_calendar_watch: dict | None = None
 
 
 def _now_iso() -> str:
@@ -95,8 +97,27 @@ def _write_desired_locked(state: dict) -> None:
                               key=lambda d: d["created_at"])
         ],
     }
+    if _calendar_watch:
+        desired["deployments"].append(_calendar_watch)
     paths.atomic_write_text(paths.DESIRED_PATH,
                             json.dumps(desired, indent=2, sort_keys=True))
+
+
+def configure_calendar_watch(expert: str, symbol: str, timeframe: str, enabled: bool) -> None:
+    """Keep the internal calendar chart separate from the user deployment registry."""
+    global _calendar_watch
+    with _LOCK:
+        if not (enabled or os.path.isfile(paths.DESIRED_PATH)):
+            return
+        _calendar_watch = {
+            "id": CALENDAR_WATCH_ID,
+            "expert": expert,
+            "template": tpl_relative_name(CALENDAR_WATCH_ID),
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "enabled": True,
+        } if enabled else None
+        _write_desired_locked(_load_locked())
 
 
 def list_deployments() -> list[dict]:

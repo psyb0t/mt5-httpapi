@@ -12,6 +12,7 @@ from mt5api.handlers import calendar, chartctl, webrequest
 def register_chartctl_routes(app: Flask) -> None:
     """Register every chartctl and WebRequest route on ``app``."""
     app.get("/calendar")(calendar.get_calendar)
+    app.get("/calendar/updates")(calendar.get_calendar_updates)
     app.post("/experts")(chartctl.upload_expert)
     app.get("/experts")(chartctl.list_experts)
     app.delete("/experts/<name>")(chartctl.delete_expert)

@@ -3,11 +3,12 @@
 import csv
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from runtime_durations import calendar_wait_seconds
+from runtime_durations import calendar_live_poll_seconds, calendar_wait_seconds
 from mt5api import calendar_cache
 from mt5api.handlers import calendar
 
@@ -30,7 +31,15 @@ def test_invalid_calendar_cold_wait_falls_back_to_the_default(raw, caplog):
     assert "invalid calendar.cold_wait_timeout" in caplog.text
 
 
-def write_snapshot(path, events, fetched=None):
+@pytest.mark.parametrize(
+    ("raw", "seconds"),
+    [(None, 10), ("1m30s", 90), (5, 5), ("0s", 10), ("bad", 10), (True, 10)],
+)
+def test_calendar_live_poll_interval_accepts_positive_seconds(raw, seconds):
+    assert calendar_live_poll_seconds({"calendar": {"live_poll_interval": raw}}) == seconds
+
+
+def write_snapshot(path, events, fetched=None, *, event_id=100):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
@@ -40,7 +49,7 @@ def write_snapshot(path, events, fetched=None):
             writer.writerow(
                 (
                     value_id,
-                    100,
+                    event_id,
                     time_utc + OFFSET,
                     0,
                     0,
@@ -232,3 +241,198 @@ def test_terminal_cache_directories_separate_brokers_accounts_and_instances():
         calendar_cache.terminal_cache_dir("first", "demo", "alternate"),
     }
     assert len(roots) == 4
+
+
+def _write_heartbeat(directory, cursor, observed=None):
+    target = directory / "heartbeat.txt"
+    staged = target.with_suffix(".tmp")
+    staged.write_text(f"{observed or int(time.time())},{cursor}\n", encoding="ascii")
+    staged.replace(target)
+
+
+@pytest.fixture
+def calendar_feed(chartctl_app, monkeypatch):
+    from mt5api import calendar_updates
+
+    monkeypatch.setattr(calendar_updates, "CALENDAR_LIVE_ENABLED", True)
+    directory = Path(chartctl_app.proto_dir) / "calendar-live"
+    directory.mkdir()
+    return chartctl_app.test_client(), directory
+
+
+def test_calendar_feed_replays_batches_from_the_last_cursor(calendar_feed):
+    client, directory = calendar_feed
+    after = 2 ** 63
+    write_snapshot(directory / f"changes_{after}.csv", ())
+    _write_heartbeat(directory, after)
+    bootstrap = client.get("/calendar/updates")
+    assert bootstrap.status_code == 200
+    assert bootstrap.headers["Cache-Control"] == "no-store"
+    assert bootstrap.json["cursor"] == str(after)
+    assert bootstrap.json["changes"] == []
+    assert bootstrap.json["live"]
+
+    first, revised = after + 9, after + 100
+    write_snapshot(directory / f"changes_{first}.csv", [(72, START, "USD", "US", 3)])
+    write_snapshot(directory / f"changes_{revised}.csv", [(72, START + 1, "USD", "US", 3)])
+    _write_heartbeat(directory, revised)
+
+    response = client.get(f"/calendar/updates?after={after}")
+    assert response.status_code == 200
+    assert response.json["cursor"] == str(first)
+    assert response.json["has_more"]
+    assert response.json["changes"][0]["time"] == START
+    assert response.json["changes"][0]["broker_time"] == START + OFFSET
+
+    resumed = client.get(f"/calendar/updates?after={response.json['cursor']}")
+    assert resumed.status_code == 200
+    assert resumed.json["cursor"] == str(revised)
+    assert not resumed.json["has_more"]
+    assert resumed.json["changes"][0]["value_id"] == 72
+    assert resumed.json["changes"][0]["time"] == START + 1
+
+    tail = client.get(f"/calendar/updates?after={resumed.json['cursor']}")
+    assert tail.json["changes"] == []
+    assert tail.json["cursor"] == str(revised)
+
+
+def test_calendar_poll_returns_only_published_batches(calendar_feed):
+    client, directory = calendar_feed
+    after, updated = 97, 103
+    _write_heartbeat(directory, after)
+    staged = directory / f"changes_{updated}.csv.tmp"
+    write_snapshot(staged, [(72, START, "USD", "US", 3)])
+    query = f"/calendar/updates?after={after}"
+
+    caught_up = client.get(query)
+    assert caught_up.status_code == 200
+    assert caught_up.json["cursor"] == str(after)
+    assert caught_up.json["changes"] == []
+
+    staged.replace(staged.with_suffix(""))
+    _write_heartbeat(directory, updated)
+    response = client.get(query)
+    assert response.status_code == 200
+    assert response.json["cursor"] == str(updated)
+    assert response.json["changes"][0]["value_id"] == 72
+
+
+@pytest.mark.parametrize("query", ["after=-1", "after=", "after=18446744073709551616"])
+def test_calendar_feed_rejects_bad_query(calendar_feed, query):
+    client, _ = calendar_feed
+    response = client.get(f"/calendar/updates?{query}")
+    assert response.status_code == 400
+    assert response.json["code"] == "BAD_CALENDAR_QUERY"
+
+
+def test_calendar_feed_reports_startup_and_stale_feed(calendar_feed):
+    client, directory = calendar_feed
+    starting = client.get("/calendar/updates")
+    assert starting.status_code == 503
+    assert starting.json["code"] == "CALENDAR_FEED_UNAVAILABLE"
+    assert int(starting.headers["Retry-After"]) > 0
+
+    _write_heartbeat(directory, 100, int(time.time()) - 3600)
+    stale = client.get("/calendar/updates?after=100")
+    assert stale.status_code == 200
+    assert not stale.json["live"]
+    assert stale.json["cursor"] == "100"
+    ahead = client.get("/calendar/updates?after=101")
+    assert ahead.status_code == 409
+    assert ahead.json["code"] == "CALENDAR_CURSOR_AHEAD"
+
+
+def test_calendar_watcher_adds_and_removes_only_its_desired_chart(
+    calendar_feed, monkeypatch,
+):
+    import json
+    from mt5api import calendar_updates
+    from mt5api.chartctl import registry
+
+    _, directory = calendar_feed
+    monkeypatch.setattr(calendar_updates, "CHARTCTL_ENABLED", True)
+    monkeypatch.setattr(calendar_updates, "CALENDAR_LIVE_POLL_SECONDS", 5)
+    monkeypatch.setattr(registry, "_calendar_watch", None)
+    ordinary = registry.add_deployment(
+        expert_file="MyExpert.ex5", expert_name="MyExpert", set_file=None,
+        symbol="EURUSD", timeframe="H1",
+    )
+    calendar_updates.configure_watcher()
+    registry.rewrite_desired()
+    desired = directory.parent / "desired.json"
+    assert {dep["expert"] for dep in json.loads(desired.read_text())["deployments"]} == {
+        "MyExpert", "MT5NewsCalendarWatcher",
+    }
+    assert (directory / "interval.txt").read_text() == "5\n"
+    assert [deployment["id"] for deployment in registry.list_deployments()] == [ordinary["id"]]
+
+    monkeypatch.setattr(calendar_updates, "CALENDAR_LIVE_ENABLED", False)
+    calendar_updates.configure_watcher()
+    assert [dep["id"] for dep in json.loads(desired.read_text())["deployments"]] == [ordinary["id"]]
+    assert not (directory / "interval.txt").exists()
+
+
+def test_calendar_updates_poll_filters_event_types_and_observation_time(calendar_feed):
+    client, directory = calendar_feed
+    now = int(time.time())
+    release = (72, START, "USD", "US", 3)
+    write_snapshot(directory / "changes_90.csv", [release], fetched=now - 3600, event_id=100)
+    write_snapshot(directory / "changes_95.csv", [release], fetched=now - 60, event_id=100)
+    write_snapshot(directory / "changes_98.csv", [release], fetched=now - 30, event_id=101)
+    write_snapshot(directory / "changes_99.csv", [release], fetched=now - 10, event_id=102)
+    _write_heartbeat(directory, 99, observed=now)
+
+    response = client.get("/calendar/updates?event_ids=100,102&since=30m")
+    assert response.status_code == 200
+    assert response.json["cursor"] == "99"
+    assert not response.json["has_more"]
+    assert [row["event_id"] for row in response.json["changes"]] == [100, 102]
+    assert [row["observed_at"] for row in response.json["changes"]] == [now - 60, now - 10]
+    assert all(row["time"] == START for row in response.json["changes"])
+
+    # Match the history endpoint's ISO datetime syntax and inclusive bounds.
+    iso = datetime.fromtimestamp(now - 30, timezone.utc).isoformat()
+    recent = client.get(
+        "/calendar/updates", query_string={"from": iso, "since": "30m", "event_ids": "100,101"},
+    )
+    assert recent.status_code == 200
+    assert [row["event_id"] for row in recent.json["changes"]] == [101]
+    assert recent.json["changes"][0]["observed_at"] == now - 30
+
+    caught_up = client.get("/calendar/updates?after=99&event_ids=100,102&since=30m")
+    assert caught_up.json["cursor"] == "99"
+    assert caught_up.json["changes"] == []
+
+
+def test_calendar_updates_poll_pages_without_splitting_a_batch(calendar_feed, monkeypatch):
+    from mt5api import calendar_updates
+
+    client, directory = calendar_feed
+    now = int(time.time())
+    monkeypatch.setattr(calendar_updates, "FILTERED_PAGE_TARGET", 1)
+    write_snapshot(
+        directory / "changes_90.csv",
+        [(72, START, "USD", "US", 3), (73, START + 1, "USD", "US", 3)],
+        fetched=now - 60,
+    )
+    write_snapshot(
+        directory / "changes_95.csv", [(74, START + 2, "USD", "US", 3)], fetched=now - 30,
+    )
+    _write_heartbeat(directory, 95, observed=now)
+    first = client.get("/calendar/updates?from=1970_01_01&event_ids=100").json
+    assert first["has_more"]
+    assert [row["value_id"] for row in first["changes"]] == [72, 73]
+    second = client.get(f"/calendar/updates?after={first['cursor']}&event_ids=100").json
+    assert not second["has_more"]
+    assert [row["value_id"] for row in second["changes"]] == [74]
+
+
+@pytest.mark.parametrize(
+    "query", ["event_ids=", "event_ids=100,,101", "event_ids=0", "since=0m",
+              "since=-5m", "since=30", "from=2026-12-27T23:10:00"],
+)
+def test_calendar_updates_poll_rejects_bad_filters(calendar_feed, query):
+    client, _ = calendar_feed
+    response = client.get(f"/calendar/updates?{query}")
+    assert response.status_code == 400
+    assert response.json["code"] == "BAD_CALENDAR_QUERY"

@@ -6,6 +6,12 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v4.47.0]: 2026-12-28
+
+### Added
+
+- **Poll MT5 economic calendar updates at `GET /calendar/updates`.** Filter releases and revisions by `event_ids`, an absolute `from` datetime, or a rolling window like `since=30m`. Set `calendar.live_updates: true` with Chart Deployments enabled to start the read-only watcher. It checks MT5 every 10 seconds by default. Clients can resume with their last processed cursor. See [Live calendar updates](docs/market-data.md#live-calendar-updates).
+
 ## [v4.46.0]: 2026-12-27
 
 ### Added

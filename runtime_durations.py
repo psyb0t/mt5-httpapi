@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 
 CALENDAR_COLD_WAIT_DEFAULT_SECONDS = 40
+CALENDAR_LIVE_POLL_DEFAULT_SECONDS = 10
 # Allow the terminal time to serialize before MCP gives up, then leave the
 # proxy time to return the unified MCP response.
 CALENDAR_RESPONSE_MARGIN_SECONDS = 30
@@ -68,11 +69,11 @@ def parse_duration_to_seconds(value):
     return int(round(total))
 
 
-def calendar_wait_seconds(config: Mapping) -> int:
+def _calendar_seconds(config: Mapping, key: str, default: int, minimum: int) -> int:
     block = config.get("calendar")
-    raw = block.get("cold_wait_timeout") if isinstance(block, Mapping) else None
+    raw = block.get(key) if isinstance(block, Mapping) else None
     if raw is None:
-        return CALENDAR_COLD_WAIT_DEFAULT_SECONDS
+        return default
     text = str(raw).strip()
     try:
         if re.fullmatch(r"[+-]?\d+", text):
@@ -83,10 +84,18 @@ def calendar_wait_seconds(config: Mapping) -> int:
             seconds = None
     except (ValueError, OverflowError):
         seconds = None
-    if seconds is not None and seconds >= 0:
+    if seconds is not None and seconds >= minimum:
         return seconds
     _log.warning(
-        "invalid calendar.cold_wait_timeout: expected a nonnegative duration; using %ss",
-        CALENDAR_COLD_WAIT_DEFAULT_SECONDS,
+        "invalid calendar.%s: expected a duration of at least %ss; using %ss",
+        key, minimum, default,
     )
-    return CALENDAR_COLD_WAIT_DEFAULT_SECONDS
+    return default
+
+
+def calendar_wait_seconds(config: Mapping) -> int:
+    return _calendar_seconds(config, "cold_wait_timeout", CALENDAR_COLD_WAIT_DEFAULT_SECONDS, 0)
+
+
+def calendar_live_poll_seconds(config: Mapping) -> int:
+    return _calendar_seconds(config, "live_poll_interval", CALENDAR_LIVE_POLL_DEFAULT_SECONDS, 1)

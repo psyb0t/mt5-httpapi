@@ -6,7 +6,11 @@ from datetime import datetime
 
 import MetaTrader5 as mt5
 
-from runtime_durations import calendar_wait_seconds, parse_duration_to_seconds
+from runtime_durations import (
+    calendar_live_poll_seconds,
+    calendar_wait_seconds,
+    parse_duration_to_seconds,
+)
 
 from mt5api import terminal_mcp
 from mt5api.clock_rules import (
@@ -758,6 +762,11 @@ def _chartctl_seconds(raw, default_text: str, floor: int) -> int:
     """
     parsed = parse_duration_to_seconds(str(raw or default_text))
     return max(floor, parsed or parse_duration_to_seconds(default_text))
+
+
+_calendar_cfg = feature_block(load_yaml_config().get("calendar"))
+CALENDAR_LIVE_ENABLED = CHARTCTL_ENABLED and _calendar_cfg.get("live_updates") is True
+CALENDAR_LIVE_POLL_SECONDS = calendar_live_poll_seconds(load_yaml_config())
 
 
 def _chartctl_bytes(raw, default: int, floor: int) -> int:

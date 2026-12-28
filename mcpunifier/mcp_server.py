@@ -110,6 +110,7 @@ _ROUTE_CATALOG: tuple[tuple[str, str], ...] = (
 # (mt5api/handlers/chartctl_routes.py); everywhere else they answer 404.
 _CHARTCTL_ROUTE_CATALOG: tuple[tuple[str, str], ...] = (
     ("GET", "/calendar"),
+    ("GET", "/calendar/updates"),
     ("POST", "/experts"),
     ("GET", "/experts"),
     ("DELETE", "/experts/<name>"),

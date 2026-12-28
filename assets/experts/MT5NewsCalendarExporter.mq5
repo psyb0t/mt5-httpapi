@@ -1,5 +1,7 @@
+#ifndef CALENDAR_WATCHER
 #property strict
 #property description "Exports the MT5 economic calendar to a UTF-8 CSV without trading."
+#endif
 
 #define UNBOUNDED 0
 const int RANGE_SECONDS = 28 * 86400;
@@ -241,6 +243,7 @@ bool ExportCalendar(const datetime serverNow) {
     return false;
 }
 
+#ifndef CALENDAR_WATCHER
 int OnInit() {
     if (MQLInfoInteger(MQL_TESTER)) {
         Print("news_calendar requires a connected chart terminal outside the Strategy Tester");
@@ -281,3 +284,4 @@ void OnTimer() {
 void OnDeinit(const int reason) {
     EventKillTimer();
 }
+#endif

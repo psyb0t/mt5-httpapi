@@ -27,6 +27,8 @@ if not exist "%ASSETS%\experts" set "ASSETS=%SHARED%\assets"
 set "SRC_EA=%ASSETS%\experts\MT5ChartLoader.mq5"
 set "SRC_INC=%ASSETS%\experts\include\ChartControl.mqh"
 set "SRC_CALENDAR=%ASSETS%\experts\MT5NewsCalendarExporter.mq5"
+set "SRC_CALENDAR_WATCH=%ASSETS%\experts\MT5NewsCalendarWatcher.mq5"
+set "CALENDAR_WATCH_LOG=%SHARED%\logs\compile-news-calendar-watcher.log"
 set "CALENDAR_LOG=%SHARED%\logs\compile-news-calendar.log"
 set "COMPILE_LOG=%SHARED%\logs\compile-chartctl-loader.log"
 
@@ -67,6 +69,14 @@ for /d %%B in ("%SHARED%\terminals\*") do (
       )
       if not exist "!CALENDAR_STEM!.ex5" echo [%%~nB] WARN: calendar exporter compile failed
 
+      set "WATCH_STEM=!BASE!\MQL5\Experts\Advisors\MT5NewsCalendarWatcher"
+      if exist "!WATCH_STEM!.ex5" del "!WATCH_STEM!.ex5"
+      if exist "%SRC_CALENDAR_WATCH%" (
+        copy /Y "%SRC_CALENDAR_WATCH%" "!WATCH_STEM!.mq5" >nul
+        "!BASE!\MetaEditor64.exe" /compile:"!WATCH_STEM!.mq5" /inc:"!BASE!\MQL5" /log:"%CALENDAR_WATCH_LOG%" >nul 2>&1
+      )
+      if not exist "!WATCH_STEM!.ex5" echo [%%~nB] WARN: calendar watcher compile failed
+
       rem Propagate into every provisioned instance of this broker:
       rem terminals\<broker>\<account>\<instance>\ layout, skip \base.
       for /d %%A in ("%%~fB\*") do (
@@ -80,6 +90,9 @@ for /d %%B in ("%SHARED%\terminals\*") do (
               copy /Y "%SRC_EA%"  "%%~fI\MQL5\Experts\Advisors\MT5ChartLoader.mq5" >nul
               if exist "!CALENDAR_STEM!.ex5" (
                 copy /Y "!CALENDAR_STEM!.ex5" "%%~fI\MQL5\Experts\Advisors\MT5NewsCalendarExporter.ex5" >nul
+              )
+              if exist "!WATCH_STEM!.ex5" (
+                copy /Y "!WATCH_STEM!.ex5" "%%~fI\MQL5\Experts\Advisors\MT5NewsCalendarWatcher.ex5" >nul
               )
               echo [%%~nB]   propagated to %%~nA\%%~nI
             )

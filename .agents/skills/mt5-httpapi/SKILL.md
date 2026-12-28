@@ -47,7 +47,7 @@ This API acts on a real brokerage account, and most mutations cannot be undone, 
 
 **No auth when `MT5_API_TOKEN`/`api_token` is unset.** Auth is optional server-side (see Setup). With an empty `api_token` the HTTP surface is unauthenticated and anyone who can reach it can read account state, place orders and close trades. Do not use such an instance on a network or with untrusted agents; tell the user to set a token first.
 
-Read-only endpoints (`GET /account`, `GET /calendar`, `GET /symbols/*`, `GET /symbols/*/rates`, `GET /symbols/*/ticks`, `POST /symbols/*/rates/ta`, `GET /positions`, `GET /orders`, `GET /history/*`, `GET /backtest/*`, `GET /terminal`, `GET /ping`, and the Chart Deployments reads `GET /experts`, `GET /sets*`, `GET /deployments*`, `GET /charts`, `GET /loader`, `GET /webrequest`) need no per-action confirmation. Staging a new file with `POST /experts` or `POST /sets` changes nothing that runs until a deployment uses it.
+Read-only endpoints (`GET /account`, `GET /calendar`, `GET /calendar/updates`, `GET /symbols/*`, `GET /symbols/*/rates`, `GET /symbols/*/ticks`, `POST /symbols/*/rates/ta`, `GET /positions`, `GET /orders`, `GET /history/*`, `GET /backtest/*`, `GET /terminal`, `GET /ping`, and the Chart Deployments reads `GET /experts`, `GET /sets*`, `GET /deployments*`, `GET /charts`, `GET /loader`, `GET /webrequest`) need no per-action confirmation. Staging a new file with `POST /experts` or `POST /sets` changes nothing that runs until a deployment uses it.
 
 **Technical analysis.** `POST /symbols/<symbol>/rates/ta` returns OHLC bars and the indicators you ask for in one call. [wickworks](https://github.com/psyb0t/docker-wickworks) computes them server-side and returns series and levels, not buy or sell signals. Build interpretations in the consumer. See [Technical analysis](#technical-analysis).
 
@@ -179,6 +179,8 @@ Key symbol fields: `bid`, `ask`, `digits`, `point`, `trade_contract_size`, `trad
 ### Economic calendar
 
 Use `GET /calendar` or `get_calendar` on the selected live-mode terminal with Chart Deployments enabled. Leave both date bounds out to page through all available dates. Set inclusive `from` and `to` to UTC datetimes or Unix seconds, and pass `currency`, `country` or `importance` when needed. Start with `limit=1000&offset=0`; advance the offset while `has_more` is true and watch `fetched_at` for a new snapshot. Events carry UTC `time` and the original `broker_time`. On cache misses the service opens and closes its own temporary read-only chart. Treat `stale: true` as last known data. Compare accounts by calling each terminal separately.
+
+For releases as they arrive, poll `GET /calendar/updates?event_ids=100,101&since=30m` on a terminal with `calendar.live_updates: true`. Use `from` for an absolute observation time in the usual calendar datetime format. Keep the last processed cursor for that terminal and pass it as `after` to resume after disconnecting. Use `live` and `last_checked_at` to detect a stalled watcher. See [Live calendar updates](https://psyb0t.github.io/mt5-httpapi/market-data/#live-calendar-updates).
 
 ### Technical analysis
 

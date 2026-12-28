@@ -11,6 +11,7 @@ from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from mt5api.backtest import jobs as backtest_jobs
 from mt5api.blas_runtime import log_snapshot
+from mt5api.calendar_updates import configure_watcher
 from mt5api.config import ACCOUNT, API_TOKEN, BROKER, HOST, INSTANCE, MODE, PORT
 from mt5api.handlers import compile as compile_handler
 from mt5api.logger import log
@@ -246,6 +247,7 @@ def main():
 
         start_monitor()
 
+    configure_watcher()
     _start_mcp_session_manager()
 
     threading.Thread(
