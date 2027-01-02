@@ -5,7 +5,7 @@
 #
 # WHY THIS EXISTS
 # ---------------
-# A wickworks sidecar shares the VM's network namespace via compose's
+# A TA sidecar (blood-wicks or wickworks) shares the VM's network namespace via compose's
 # `network_mode: service:<vm>`. Docker resolves that namespace ONCE, at
 # container start, into an immutable `NetworkMode=container:<owner-id>`.
 # `docker compose up -d --force-recreate <vm>` gives the VM a NEW container
@@ -53,7 +53,9 @@
 # ENV
 # ---
 #   COMPOSE_FILE           compose file to read services from
-#                          (default: ./docker-compose.yml in the repo root)
+#                          (default: ./docker-compose.yml in the repo root);
+#                          docker-compose.override.yml beside it is layered
+#                          on top when it exists, as run.sh does
 #   RECREATE_STOP_TIMEOUT  seconds to allow each container to stop
 #                          (default: 120, matching stop_grace_period: 2m).
 #                          Keep this below WATCHDOG_RECREATE_TIMEOUT (300s) or
@@ -68,6 +70,14 @@ trap 'echo "[ERROR] ${BASH_SOURCE[0]}:${LINENO} - command failed (exit $?)" >&2'
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-${DIR}/docker-compose.yml}"
+# run.sh layers docker-compose.override.yml (beside the compose file) over the
+# generated file, so a recreate must read the same pair or it would bring the
+# VM back without the user's overrides.
+OVERRIDE_FILE="$(dirname "$COMPOSE_FILE")/docker-compose.override.yml"
+COMPOSE_FILES=(-f "$COMPOSE_FILE")
+if [ -f "$OVERRIDE_FILE" ]; then
+    COMPOSE_FILES+=(-f "$OVERRIDE_FILE")
+fi
 STOP_TIMEOUT="${RECREATE_STOP_TIMEOUT:-120}"
 DRY_RUN=0
 
@@ -146,10 +156,10 @@ main() {
 
     # Stop first, with the real grace period. See STOPPING BEFORE RECREATING.
     log "stopping (timeout ${STOP_TIMEOUT}s): ${targets[*]}"
-    docker compose -f "$COMPOSE_FILE" stop -t "$STOP_TIMEOUT" "${targets[@]}"
+    docker compose "${COMPOSE_FILES[@]}" stop -t "$STOP_TIMEOUT" "${targets[@]}"
 
     log "recreating: ${targets[*]}"
-    docker compose -f "$COMPOSE_FILE" up -d --force-recreate --no-deps -t "$STOP_TIMEOUT" "${targets[@]}"
+    docker compose "${COMPOSE_FILES[@]}" up -d --force-recreate --no-deps -t "$STOP_TIMEOUT" "${targets[@]}"
     log "recreate done"
 }
 

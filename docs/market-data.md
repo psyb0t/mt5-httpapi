@@ -1,6 +1,6 @@
 ---
 title: "Market data"
-description: "Find symbols, read contract specs, pull ticks and OHLCV bars, and run wickworks technical analysis on the bars in the same request."
+description: "Find symbols, read contract specs, pull ticks and OHLCV bars, and run technical analysis on the bars in the same request."
 sidebar_position: 6
 ---
 
@@ -27,7 +27,7 @@ Find symbols, inspect the contract details that brokers love making weird, pull 
 | GET    | `/symbols/:symbol`       | Symbol details                            |
 | GET    | `/symbols/:symbol/tick`  | Latest tick                               |
 | GET    | `/symbols/:symbol/rates` | OHLCV candles (`?timeframe=H1&count=100`, `?timeframe=H1&from=<unix>&count=-100`, or `?timeframe=H1&from=<unix>&to=<unix>`) |
-| POST   | `/symbols/:symbol/rates/ta` | Same query params as `/rates`; JSON body `{indicators: {...}}`. Returns bars + wickworks TA analysis. |
+| POST   | `/symbols/:symbol/rates/ta` | Same query params as `/rates`; JSON body `{indicators: {...}}`. Returns bars + the TA sidecar's analysis. |
 | GET    | `/symbols/:symbol/ticks` | Tick data (`?count=100`, `?from=<unix>&count=-100`, or `?from=<unix>&to=<unix>`)                                            |
 
 **GET `/symbols`**: array of symbol names:
@@ -231,14 +231,14 @@ Symbols are auto-selected into MarketWatch on first access, so backfilling rarel
 
 ### Rates with technical analysis
 
-**POST `/symbols/:symbol/rates/ta`** fetches candles exactly like `GET /symbols/:symbol/rates`, throws them at the [wickworks](https://github.com/psyb0t/docker-wickworks) sidecar, and gives you the bars and calculated TA together:
+**POST `/symbols/:symbol/rates/ta`** fetches candles exactly like `GET /symbols/:symbol/rates`, throws them at the TA sidecar ([blood-wicks](https://github.com/psyb0t/blood-wicks), or the deprecated [wickworks](https://github.com/psyb0t/docker-wickworks)), and gives you the bars and calculated TA together:
 
 ```json
 {
   "symbol": "EURUSD",
   "timeframe": "H1",
   "bars": [ { "time": 1771146000, "open": 1.0832, "high": 1.0840, "low": 1.0828, "close": 1.0835, "tick_volume": 1234, "spread": 1, "real_volume": 0 } ],
-  "ta": { "indicators": { "rsi": [ ... ], "macd": { ... } }, "...": "wickworks response" }
+  "ta": { "indicators": { "rsi": [ ... ], "macd": { ... } }, "...": "sidecar response" }
 }
 ```
 
@@ -246,22 +246,38 @@ JSON body:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `indicators` | yes | Non-empty object, the wickworks indicator spec. Each entry maps an output key to either `true` (run with defaults) or a flat params object (e.g. `{"length": 20, "std": 2}`); add `"type": "<name>"` only when the output key differs from the indicator name (e.g. `{"rsi21": {"type": "rsi", "length": 21}}` to run a second RSI under a custom key). See the [wickworks indicator catalog](https://github.com/psyb0t/docker-wickworks#available-indicators) for the full list of types, params, and output shapes. |
+| `indicators` | yes | Non-empty object, the indicator spec. Each entry maps an output key to either `true` (run with defaults) or a flat params object (e.g. `{"length": 20, "std": 2}`); add `"type": "<name>"` only when the output key differs from the indicator name (e.g. `{"rsi21": {"type": "rsi", "length": 21}}` to run a second RSI under a custom key). See the [blood-wicks README](https://github.com/psyb0t/blood-wicks) or the [wickworks indicator catalog](https://github.com/psyb0t/docker-wickworks#available-indicators) for the full list of types, params, and output shapes; both engines take the same ones. |
 | `recentBars` | no | Ignored: the API never reads it. To get fewer bars back, lower `count` on the query string or slice client-side. |
 
 VWAP bands come with the line when you pass `bands` (`true` for 1 and 2 standard deviations, or a list of widths), for example `{"vwap": {"anchor": "D", "bands": [1, 2]}}`.
 
-The structure outputs (`orderBlocks`, `fvg`, `bosChoch`, `swingLevels`) are last-bar snapshots by default: capped, sorted by distance and limited to recent bars. For a backtest or a dataset, pass `{"history": true}` to get every object in confirmation order and use each one only from its `confirmedAt` bar on. Wickworks decides every object from the bars up to that bar, so nothing it reports there depends on later bars.
+The structure outputs (`orderBlocks`, `fvg`, `bosChoch`, `swingLevels`) are last-bar snapshots by default: capped, sorted by distance and limited to recent bars. For a backtest or a dataset, pass `{"history": true}` to get every object in confirmation order and use each one only from its `confirmedAt` bar on. The sidecar decides every object from the bars up to that bar, so nothing it reports there depends on later bars.
 
-When the query yields no bars you get 200 with `"bars": []` and `"ta": null`, and wickworks is never called. Errors:
+When the query yields no bars you get 200 with `"bars": []` and `"ta": null`, and the sidecar is never called. Errors:
 
 | Status | When |
 | --- | --- |
 | 400 | Missing or empty `indicators` object |
-| 502 | wickworks unreachable or answered non-JSON: `{"error": "wickworks unreachable: ..."}` or `{"error": "wickworks returned non-JSON: ..."}` |
-| 502 | wickworks refused the request: `{"error": "wickworks rejected request", "wickworks_status": N, "wickworks_body": {...}}`, plus the deprecated `wickworksStatus` / `wickworksBody` twins |
+| 502 | the sidecar is unreachable or answered non-JSON: `{"error": "TA sidecar unreachable: ..."}` or `{"error": "TA sidecar returned non-JSON: ..."}` |
+| 502 | the sidecar refused the request: `{"error": "TA sidecar rejected request", "ta_status": N, "ta_body": {...}}`, plus the same values under the deprecated `wickworks_status` / `wickworks_body` and their camelCase twins `wickworksStatus` / `wickworksBody` ([deprecations.md](deprecations.md)) |
+| 503 | `ta.engine: off` in `config.yaml`: `{"error": "technical analysis is off: set ta.engine in config.yaml to turn it on", "code": "TA_DISABLED"}` |
 
-The sidecar runs inside the mt5 container's net namespace with no published ports, so only the mt5 process (and by extension this API) can reach it. Configure via `wickworks:` in `config.yaml`: `url` (default `http://20.20.20.1:8000/`, the dockurr gateway IP seen from inside the Windows VM) and `timeout` (default `30s`). The env vars `WICKWORKS_URL` and `WICKWORKS_TIMEOUT` win over both. Nothing else uses the sidecar: if you never call this endpoint, you can remove the `wickworks` service from `docker-compose.yml`, and the endpoint then answers 502.
+The sidecar runs in each VM container's network namespace, as the `<service>-ta` service (`mt5-ta` for the default VM), with no published ports, so only the API inside that VM can reach it. Configure it with `ta:` in `config.yaml`:
+
+```yaml
+ta:
+  engine: blood-wicks
+  url: "http://20.20.20.1:8000/"
+  timeout: "30s"
+```
+
+- `engine`: `blood-wicks`, `off`, or `wickworks`. `off` runs no sidecar and the endpoint answers 503 `TA_DISABLED`. `wickworks` is deprecated, and it is also what a `config.yaml` without `engine` gets, so an upgrade never swaps the engine an install already runs. `make up` refuses any other value.
+- `url`: where the API reaches the sidecar. The default is the dockurr gateway address seen from inside the Windows VM. `TA_URL` in the environment wins.
+- `timeout`: how long the API waits for an answer, default `30s`. `TA_TIMEOUT` wins.
+
+`make up` writes the sidecar into `docker-compose.yml` for the engine you pick, so switching engines is an edit to `ta.engine` and a `make up`. A VM in `vms:` with `ta: false` runs no sidecar. The old `wickworks:` block and the `WICKWORKS_URL` and `WICKWORKS_TIMEOUT` variables still work; see [deprecations.md](deprecations.md).
+
+blood-wicks is a port of wickworks v0.9.0 to a compiled language. It takes the same requests and returns the same answers on the same port, so moving from wickworks changes nothing for a caller of this endpoint. Its test suite compares its output with wickworks on every indicator, and in a side-by-side benchmark it answered 13 to 14 times as many requests per second. Its image has no Python, so it detects a stranded network namespace after a VM recreate with its own healthcheck instead of `scripts/wickworks-healthcheck.py`, and the vm-watchdog recovers it the same way ([operations.md](operations.md)).
 
 Example:
 

@@ -1,3 +1,4 @@
+{{ generated_header }}
 services:
 {% for vm in vms %}
   # ── VM "{{ vm.name }}" — {{ vm.cpuset }} ──
@@ -29,7 +30,7 @@ services:
 {% if vm.log_dir %}
       - {{ vm.log_dir }}:/shared/logs
 {% endif %}
-      - /data/mt5-shared:/shared
+      - {{ shared_dir }}:/shared
       - ./data/win.iso:/boot.iso
       - ./assets:/shared/assets:ro
 {% if vm.extra_binds %}
@@ -65,9 +66,44 @@ services:
     restart: unless-stopped
     stop_grace_period: 2m
 
-{% if vm.wickworks_service %}
-  # Wickworks sidecar for VM "{{ vm.name }}"
-  {{ vm.wickworks_service }}:
+{% if vm.ta_service and ta_engine == ta_engine_blood_wicks %}
+  # Technical analysis sidecar for VM "{{ vm.name }}" (ta.engine: blood-wicks
+  # in config.yaml). The API reaches it at 20.20.20.1:8000.
+  {{ vm.ta_service }}:
+    image: psyb0t/blood-wicks:v0.2.0@sha256:37dd4b992007d52ada97567d9ccc401438038d9d484fea7a7fd854a2ff122c28
+    restart: unless-stopped
+    network_mode: "service:{{ vm.service }}"
+    environment:
+      LOG_LEVEL: INFO
+      MAX_BARS: "5000"
+      MIN_BARS: "50"
+      # The image has only the wicks binary, so the orphan check that
+      # scripts/wickworks-healthcheck.py does for wickworks is built in: the
+      # healthcheck also fails unless one of these dockurr gateway services,
+      # which exist only inside the live VM network namespace, answers. Same
+      # host and ports as the wickworks script.
+      HEALTHCHECK_REQUIRE_TCP: "20.20.20.1:445,20.20.20.1:139,20.20.20.1:5900,20.20.20.1:5700"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Detection only, like the wickworks healthcheck below: recovery is
+    # recreating the VM together with this sidecar
+    # (./scripts/recreate-vm.sh {{ vm.service }}), which the vm-watchdog does.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/wicks", "healthcheck"]
+      interval: 15s
+      # Worst case is the 2s self probe plus 1s for each of the four gateway
+      # addresses, tried one after another.
+      timeout: 12s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      - {{ vm.service }}
+
+{% elif vm.ta_service and ta_engine == ta_engine_wickworks %}
+  # Technical analysis sidecar for VM "{{ vm.name }}": wickworks, the
+  # deprecated engine (ta.engine: wickworks, or no ta.engine, in config.yaml).
+  {{ vm.ta_service }}:
     image: psyb0t/wickworks:v0.9.0@sha256:ec701817095b346e1f26ef5099588db8e6c4a3d4ba8562d8c078fd22434c8987
     restart: unless-stopped
     network_mode: "service:{{ vm.service }}"
@@ -87,7 +123,7 @@ services:
     # makes compose restart it into a netns that no longer exists.
     # Recovery is a Compose-level operation: recreate the VM together with its
     # sidecar so it gets a fresh NetworkMode binding:
-    #       docker compose up -d --force-recreate {{ vm.service }} {{ vm.wickworks_service }}
+    #       docker compose up -d --force-recreate {{ vm.service }} {{ vm.ta_service }}
     #     (or ./scripts/recreate-vm.sh {{ vm.service }})
     # Restarting the VM alone is NOT a reliable recovery: the owner ID survives
     # a restart, but the sidecar's netns does not (verified in the lifecycle
@@ -106,7 +142,7 @@ services:
 
 {% endif %}
 {% endfor %}
-{%- set shared_log_dir = '/data/mt5-shared/logs' %}
+{%- set shared_log_dir = shared_dir ~ '/logs' %}
 {%- set log_mounts = [] %}
 {%- set seen_log_dirs = [] %}
 {%- for vm in vms %}
@@ -132,10 +168,10 @@ services:
   # directory, so mt5-b's logs were never rotated at all -- found 2026-08-21
   # with its full.log at 193 MB and not one archive beside it.
   #
-  # Mounts and LOG_DIRS both come from vms.yaml, deduplicated by log_dir, so
+  # Mounts and LOG_DIRS both come from the VM list, deduplicated by log_dir, so
   # adding a VM extends them and two VMs sharing a directory rotate it once.
   # A VM without a log_dir writes to the shared directory through its
-  # /data/mt5-shared mount, so that directory is rotated whenever any VM omits
+  # {{ shared_dir }} mount, so that directory is rotated whenever any VM omits
   # log_dir, including a single-VM install that sets none.
   log-rotator:
     image: alpine:3.20
@@ -151,7 +187,7 @@ services:
 {% for vm in log_mounts %}
       - {{ vm.log_dir }}:/logs-{{ vm.name }}
 {% endfor %}
-      - /data/mt5-shared/terminals:/terminals
+      - {{ shared_dir }}/terminals:/terminals
       - ./scripts/rotate-logs.sh:/rotate.sh:ro
     command: ["sh", "/rotate.sh"]
 
@@ -354,47 +390,9 @@ services:
       - mcpunifier
 {%- endif %}
 
-  # ── Cloudflare Tunnel (uncomment to expose API publicly) ──────────
-  # Point your cloudflared ingress to http://nginx:80 (single backend,
-  # nginx routes per-terminal paths). Drop creds + config in
-  # ./.data/cloudflared/.
-  # cloudflared:
-  #   image: cloudflare/cloudflared:2026.3.0
-  #   restart: unless-stopped
-  #   command: tunnel --config /etc/cloudflared/config.yml run
-  #   volumes:
-  #     - ./.data/cloudflared/config.yml:/etc/cloudflared/config.yml:ro
-  #     - ./.data/cloudflared/creds.json:/etc/cloudflared/creds.json:ro
-  #   depends_on:
-  #     - nginx
-
-  # ── Tailscale (uncomment to expose API over tailnet HTTP) ─────────
-  # Set tailscale.auth_key in config/config.yaml; for Headscale, also set
-  # tailscale.login_server. run.sh reads both and writes .env + wires
-  # tailscale serve via the CLI inside the sidecar. URL scheme:
-  #   http://mt5-httpapi/<broker>/<account>/...
-  # Plain HTTP — bare MagicDNS hostnames don't have matching certs, and
-  # the wireguard layer already encrypts everything inside the tailnet.
-  # The sidecar runs in its OWN netns (bridge mode, not host) so it gets
-  # its own tailnet identity — host's tailscale (if any) stays clean and
-  # ACLs scope to the container's node only.
-  # tailscale:
-  #   image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
-  #   restart: unless-stopped
-  #   environment:
-  #     - TS_AUTHKEY=${TS_AUTHKEY:-}
-  #     - TS_HOSTNAME=${TS_HOSTNAME:-mt5-httpapi}
-  #     - TS_STATE_DIR=/var/lib/tailscale
-  #     - TS_USERSPACE=false
-  #     - TS_EXTRA_ARGS=${TS_EXTRA_ARGS:---accept-dns=false}
-  #   volumes:
-  #     - ./.data/tailscale/state:/var/lib/tailscale
-  #     - /dev/net/tun:/dev/net/tun
-  #   cap_add:
-  #     - NET_ADMIN
-  #     - NET_RAW
-  #   depends_on:
-  #     - nginx
+  # Tailscale, Cloudflare Tunnel, a loopback-only noVNC bind and log
+  # rotation settings go in docker-compose.override.yml, which is never
+  # rewritten. docker-compose.override.yml.example has each of them.
 
 volumes:
   # Persistent per-container watchdog state (last restart, attempts,

@@ -1,4 +1,4 @@
-.PHONY: up down logs status lint format test test-unit test-integration test-go test-live verify-binaries telegram-login clean distclean help
+.PHONY: up down logs status compose-migrate lint format test test-unit test-integration test-go test-live verify-binaries telegram-login clean distclean help
 
 GO_TEST_IMAGE := golang@sha256:3aff6657219a4d9c14e27fb1d8976c49c29fddb70ba835014f477e1c70636647
 # Same image as the telethon-plus service in docker-compose.yml.j2 and
@@ -21,6 +21,12 @@ logs:
 
 status:
 	./scripts/status.sh
+
+# Replace a hand-managed docker-compose.yml (deprecated) with one generated from
+# config.yaml. The old file is kept as docker-compose.yml.bak-<UTC time>. Runs
+# on the host like run.sh, which calls the same script.
+compose-migrate:
+	python3 scripts/config_helper.py compose_migrate
 
 # Lint every script the stack runs, in a throwaway Docker image (same
 # build-run-rmi pattern as test). Repo is mounted read-only — lint never
@@ -82,8 +88,8 @@ test-unit:
 #   - MCP unifier: builds the shipped image and stands it up beside a stub
 #     terminal, asserting the tool surface, routing, and that a down terminal
 #     fails alone.
-#   - vm-watchdog and the wickworks sidecar: recovery and sidecar lifecycle on
-#     disposable compose projects.
+#   - vm-watchdog and the wickworks and blood-wicks sidecars: recovery and
+#     sidecar lifecycle on disposable compose projects.
 #
 # Runs on the host rather than inside the test image because testcontainers
 # spawns sibling containers through the host docker socket — wrapping that in
@@ -151,12 +157,13 @@ help:
 	@echo "  down      - Stop the VM"
 	@echo "  logs      - Follow container logs"
 	@echo "  status    - Check VM and MT5 HTTP API status"
+	@echo "  compose-migrate - Back up a hand-managed docker-compose.yml and generate it from config.yaml"
 	@echo "  lint      - Lint all .ps1/.sh scripts in a throwaway Docker image"
 	@echo "  format    - Apply shfmt formatting to all .sh files in place"
 	@echo "  test      - Run the complete automated test suite"
 	@echo "  verify-binaries - Check every tracked executable against assets/binaries.lock.json"
 	@echo "  test-unit - Run unit and contract tests in a throwaway Docker image"
-	@echo "  test-integration - Container-backed suites: nginx routing, MCP unifier, vm-watchdog, wickworks (needs docker)"
+	@echo "  test-integration - Container-backed suites: nginx routing, MCP unifier, vm-watchdog, wickworks, blood-wicks (needs docker)"
 	@echo "  test-go  - Compile and race-test the public Go client in a pinned container"
 	@echo "  test-live - Test a RUNNING stack set by MT5_LIVE_* / tests/live/.env, real orders included (LIVE_TESTS=... picks modules)"
 	@echo "  telegram-login - Log in to Telegram once for the signal copier and print the session string"

@@ -79,12 +79,13 @@ disable_terminal_mcp: false
 backtest_timeout: "6h"
 
 # Technical-analysis sidecar reached from inside the Windows VM.
-wickworks:
+ta:
+  engine: blood-wicks   # or off
   url: "http://20.20.20.1:8000/"
   timeout: "30s"
 
 tailscale:
-  auth_key: ""       # tskey-auth-...; the sidecar also needs its compose block uncommented
+  auth_key: ""       # tskey-auth-...; the sidecar also needs its service in docker-compose.override.yml
   login_server: ""   # Headscale URL; empty = Tailscale cloud
 
 # Signal copier, off by default (docs/signals.md). Its rules live in config/signals.yml.
@@ -149,9 +150,10 @@ Per-field notes:
 - **`max_bars`**: opt-in "Max bars in chart" for every terminal, a whole number from `5000` to `2147483647`. Unset keeps MetaTrader's own default, `100000`. The value limits more than charts: it caps how much history the terminal keeps per symbol and timeframe, and how many bars one `GET /symbols/<symbol>/rates` can return (`maxbars` in `GET /terminal`). At `100000`, M15 history reaches back about 3 years, and a date window older than that returns `[]`. MetaTrader keeps the value set in Tools > Options > Charts in `Config/common.ini`, which `start.bat` deletes on every boot, so a change made there is gone after the next reboot. With `max_bars` set, `config_helper.py write_ini` writes `[Charts]` `MaxBars=<n>` into the terminal's `mt5start.ini` on every boot, and the terminal starts with it. The 5000 floor is the smallest value MetaTrader's Options dialog accepts; the ceiling is the largest `int`, the type of `TERMINAL_MAXBARS`. A bigger value makes the terminal download and keep more history, which costs disk, memory and time on the first request for a symbol. A terminal entry's own `max_bars` overrides the top-level one. An invalid value never stops the boot: it is ignored with a `WARN:` line in `start.log` (an invalid terminal value falls back to the top-level one). `mt5start.ini` is written only at boot, so a change takes effect at the next VM boot after `make up` copies the new `config.yaml` into the VM. `GET /terminal` then reports it as `maxbars`.
 - **`notifications.push`**: opt-in push notifications to the MetaTrader mobile app. `metaquotes_ids` lists up to 4 MetaQuotes IDs, shown in the app under Settings > Messages, as a list or one comma-separated string. `terminal` (default `true`) delivers what EAs and alerts send with `SendNotification`; `trade_server` (default `true`) has the broker push the account's deals, orders and balance changes, also while the terminal is down. These settings live in Tools > Options > Notifications, which MetaTrader forgets on every restart and the startup config cannot set. So each live API process sets them in its terminal's Options dialog through window messages, the same way as the WebRequest allowlist: after the API starts, after every terminal restart it performs, and when it sees a new terminal process. Each try logs a `Push notifications (<reason>): OK` or `failed` line, and it gives up after 3 failed attempts until the next start. A terminal entry's `notifications` overrides the top-level block: `notifications: false` or `notifications: {push: false}` turns push off for that terminal, and a `push` mapping replaces only the keys it names. An ID that is not 4 to 32 letters and digits is ignored with a warning in the API log, and push stays off without a valid ID. Turning push off in `config.yaml` leaves a running terminal as it is until its next restart.
 - **`backtest_timeout`**: default Strategy Tester timeout for `POST /backtest`. Accepts the same duration grammar as `utc_offset`: `"6h"`, `"30m"`, `"3h30m"`, `"90m"`, or a bare number interpreted as hours. Per-request form field `timeout` overrides it.
-- **`wickworks.url`**: technical-analysis sidecar URL as seen from inside the Windows VM. The default reaches the sidecar sharing the MT5 container's network namespace; override it only when changing that network topology. A `WICKWORKS_URL` environment variable in the API process wins over the file; nothing passes one into the VM, so setting it means editing [`scripts/api_runner.bat`](https://github.com/psyb0t/mt5-httpapi/blob/master/scripts/api_runner.bat).
-- **`wickworks.timeout`**: sidecar request timeout as a duration. Defaults to `"30s"`; a `WICKWORKS_TIMEOUT` environment variable in the API process wins, the same way as `WICKWORKS_URL`.
-- **`tailscale.auth_key`** / **`tailscale.login_server`**: see [Tailscale](operations.md#tailscale-optional). The sidecar runs only when its block in `docker-compose.yml` is uncommented. `auth_key` is what `run.sh` writes to `.env` as `TS_AUTHKEY`, and an empty one skips the Serve setup; it does not stop an uncommented sidecar from starting unauthenticated.
+- **`ta.engine`**: the technical analysis sidecar behind `POST /symbols/<symbol>/rates/ta`. `blood-wicks`, `off` (no sidecar; the route answers 503 `TA_DISABLED`) or `wickworks` (deprecated). Without `engine` an install keeps running wickworks, with a deprecation warning. `make up` refuses an unknown value; the API falls back to wickworks with a warning. See [Market data](market-data.md#rates-with-technical-analysis).
+- **`ta.url`**: sidecar URL as seen from inside the Windows VM. The default reaches the sidecar sharing the VM container's network namespace; override it only when changing that network topology. A `TA_URL` environment variable in the API process wins over the file; nothing passes one into the VM, so setting it means editing [`scripts/api_runner.bat`](https://github.com/psyb0t/mt5-httpapi/blob/master/scripts/api_runner.bat).
+- **`ta.timeout`**: sidecar request timeout as a duration. Defaults to `"30s"`; a `TA_TIMEOUT` environment variable in the API process wins, the same way as `TA_URL`. The old `wickworks:` block and `WICKWORKS_URL` / `WICKWORKS_TIMEOUT` still work and are deprecated ([deprecations.md](deprecations.md)).
+- **`tailscale.auth_key`** / **`tailscale.login_server`**: see [Tailscale](operations.md#tailscale-optional). The sidecar runs only when its service is in `docker-compose.override.yml`. `auth_key` is what `run.sh` writes to `.env` as `TS_AUTHKEY`, and an empty one skips the Serve setup; it does not stop a sidecar in the override file from starting unauthenticated.
 - **`requirements`**: additional pip packages installed in the VM on every boot.
 - **`max_request_body_bytes`** and **`max_upload_body_bytes`**: request body caps applied to every route, refused with 413 from the declared `Content-Length` before the body is parsed. `max_request_body_bytes` (default `4194304`, 4 MiB) covers everything that is not an upload; `max_upload_body_bytes` (default `26214400`, 25 MiB, the same as nginx's `client_max_body_size`) covers multipart and file API uploads. The upper-case environment variable of the same name wins, but only in the API process inside the VM, which gets none unless you add it to `scripts/api_runner.bat`. Zero, a negative or a non-integer falls back to the default with a warning. A route with a tighter cap of its own, such as `/symbols/import`, still reports that one.
 - **`compile_api_token`**, **`compile_local_cache`**, **`compile_timeout`** and the other `compile_*` keys: the compile-only token and the `POST /compile` settings. See [Compiling MQL5](compiling.md#configuration).
@@ -167,24 +169,25 @@ Per-field notes:
 - **`terminals[].offset_periods`** overrides the historical clock for verified periods. Each entry has `from` and `to` as whole-second RFC 3339 UTC timestamps and an integer `offset_seconds`. Quote the timestamps in YAML. Periods must be sorted and disjoint. The start is included and the end is excluded. Without a fitted or explicit `broker_clock`, history outside configured periods returns HTTP 409. See [historical timestamps](rest-api.md#historical-timestamps).
 - **`terminals[].mode`**: `live` (default) or `backtest`. `live` keeps `terminal64.exe` running so the MT5 SDK stays initialized for live trading endpoints. `backtest` prepares the same portable directory but does **not** launch `terminal64.exe`, leaving the data dir free for the Strategy Tester subprocess to grab. See [Backtest](backtesting.md#backtest-api). On a `backtest` terminal every route that needs the MT5 SDK (account, orders, positions, history, market data, terminal info) answers 503 instead of starting `terminal64.exe`. MT5 is single-instance per portable data dir, so a backtest cannot run against a `live` terminal.
 - **`terminals[].symbol_suffix`**: optional explicit symbol suffix for Strategy Tester remaps. If set, mt5-httpapi appends it when `[Tester].Symbol` does not already end with that suffix. Examples: `"p"`, `".p"`, `"-mini"`. Use `""` for no suffix.
-- **`terminals[].vm`**: optional VM name that this terminal runs on. Maps to a VM defined in `vms.yaml`. Absent means `default`, which without `vms.yaml` is the single `mt5` VM. Once `vms.yaml` exists, give every terminal a `vm`: see [Multi-VM setup](multi-vm-setup.md#backward-compatibility).
+- **`terminals[].vm`**: optional VM name that this terminal runs on. Maps to a VM in the `vms:` list. Absent means `default`, which without a `vms:` list is the single `mt5` VM. Once you list VMs, give every terminal a `vm`: see [Multi-VM setup](multi-vm-setup.md#backward-compatibility).
+- **`vms`**: optional list of Windows VMs, for splitting terminals across several of them. Leave it out for one VM named `default` (service `mt5`, 4G RAM, 2 cores, a 32G disk in `./data/storage`). See the next section.
 - **`terminals[].chartctl`**, **`terminals[].files`**, **`terminals[].disable_terminal_mcp`**, **`terminals[].max_bars`** and **`terminals[].notifications`**: per-terminal overrides. `chartctl: false` or `files: false` keeps that terminal out of a feature that is on globally (see [Chart Deployments](chart-deployments.md) and [File API](files.md#enabling-it)); `disable_terminal_mcp: false`, `max_bars` and `notifications` are described above.
 
 - **`signals`** and **`telegram`**: the signal copier, which turns trade signals from Telegram channels and websocket feeds into orders on these terminals. Off unless `signals.enabled: true`; the rules are in `config/signals.yml` (template [`config/signals.yml.example`](https://github.com/psyb0t/mt5-httpapi/blob/master/config/signals.yml.example)), and `telegram.session` holds full access to a Telegram account. See [Signal copier](signals.md).
 
 Each terminal installs to `<broker>/base/` and gets copied to `<broker>/<account>/<instance>/` (`default` when `instance` is unset) at startup so multiple accounts and clones of the same broker don't step on each other.
 
-### `vms.yaml` (optional, multi-VM deployments)
+### `vms:` in `config.yaml` (optional, multi-VM deployments)
 
-When one Windows VM can no longer carry all your terminal bullshit, define the topology in `vms.yaml`. The file is **optional**: leave it out and the normal single-VM setup keeps working.
+When one Windows VM can no longer carry all your terminal bullshit, list the VMs under `vms:` in `config.yaml`. It is **optional**: leave it out and the normal single-VM setup keeps working.
 
-Each VM entry names its Compose service/container and defines its CPU, memory,
-disk, storage, log, noVNC, and optional Wickworks settings. Each terminal then
-selects a VM with `terminals[].vm`.
+Each VM entry names its Compose service and can set its CPU, memory, disk, storage, log and noVNC settings, and `ta: false` to run no TA sidecar beside it. Each terminal then selects a VM with `terminals[].vm`. The old separate `vms.yaml` file still works and is deprecated ([deprecations.md](deprecations.md)).
 
-See the [multi-VM setup guide](multi-vm-setup.md) for the authoritative example,
-complete field table, NUMA pinning, hot-tier bind mounts, generated files, and
-compose-generation workflow.
+See the [multi-VM setup guide](multi-vm-setup.md) for an example, the complete field table, NUMA pinning and hot-tier bind mounts.
+
+### The generated `docker-compose.yml`
+
+`make up` writes `docker-compose.yml` from `config.yaml` on every run; its first line says so. Do not edit it: put extra services (Tailscale, Cloudflare Tunnel), mounts or port changes in `docker-compose.override.yml`, which `make up` and the vm-watchdog layer on top of it. Copy [`docker-compose.override.yml.example`](https://github.com/psyb0t/mt5-httpapi/blob/master/docker-compose.override.yml.example) to start; every block in it is commented out until you turn it on. A `docker-compose.yml` from before v5.1.0, copied from the example or written by hand, is used as it is with a deprecation warning until you run `make compose-migrate`, which keeps the old file as `docker-compose.yml.bak-<UTC time>` and writes a generated one.
 
 ### `config/setup.bat`
 

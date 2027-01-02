@@ -5,9 +5,9 @@ Prefix: API.
 ## JSON keys
 
 - **API1:** Response and request keys are snake_case, matching the MT5 SDK fields the API passes through via `to_dict` (`time_msc`, `volume_real`).
-- **API2:** The backtest routes and the TA route's wickworks error also send each former camelCase key beside its snake_case twin, through `with_legacy_keys` in `mt5api/jsonkeys.py`. These are deprecated. Never add a camelCase key to a new or existing response, and do not extend the legacy twins to routes that never had them.
+- **API2:** The backtest routes and the TA route's rejection error also send each former camelCase key beside its snake_case twin, through `with_legacy_keys` in `mt5api/jsonkeys.py`. These are deprecated. Never add a camelCase key to a new or existing response, and do not extend the legacy twins to routes that never had them. The TA rejection's current keys are `ta_status` and `ta_body`; `wickworks_status` and `wickworks_body` (and their camelCase twins) are deprecated copies of the same values. Every deprecated key, setting and file is listed in [docs/deprecations.md](../../docs/deprecations.md); a new deprecation goes there too.
 - **API3:** Request bodies that used to take camelCase accept both forms through `accept_snake_keys`; the same field under both names with different values is refused with 400 (`ConflictingKeys`). Covered by `tests/test_jsonkeys.py`.
-- **API4:** Key conversion touches only the API's own field names. Data maps keep their keys as given: an EA's input names, optimization result columns, a wickworks indicator spec. `with_legacy_keys` is not recursive on purpose (`test_legacy_conversion_does_not_reach_into_nested_data`).
+- **API4:** Key conversion touches only the API's own field names. Data maps keep their keys as given: an EA's input names, optimization result columns, a TA sidecar indicator spec. `with_legacy_keys` is not recursive on purpose (`test_legacy_conversion_does_not_reach_into_nested_data`).
 - **API5:** Removing the camelCase twins is a breaking change and needs a major version (see [docs-and-releases.md](docs-and-releases.md)).
 
 ## Errors and status codes

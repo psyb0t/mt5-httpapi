@@ -1,3 +1,7 @@
+# DEPRECATED. run.sh no longer copies this file: since v5.1.0 it generates
+# docker-compose.yml from config.yaml on every `make up`. It stays as a
+# reference for installs that still run a hand-managed docker-compose.yml.
+# See docs/deprecations.md.
 services:
   mt5:
     image: dockurr/windows:5.14

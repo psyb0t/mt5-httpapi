@@ -102,16 +102,18 @@ def test_build_ini_refuses_conflicting_forms(api_client):
     assert "from_date and fromDate" in r.get_json()["error"]
 
 
-def test_a_wickworks_rejection_reports_snake_case_and_legacy_keys(
+def test_a_ta_rejection_reports_current_and_deprecated_keys(
     api_client, patch_handler, monkeypatch
 ):
+    """ta_status / ta_body are the current keys and get no camelCase twin; the
+    deprecated wickworks_* keys and their camelCase twins stay until a major."""
     from mt5api.handlers import symbols
     from tests.test_live_api_contract import _fake_bars
 
     recorder = patch_handler(symbols)
     recorder.set("copy_rates_from_pos", _fake_bars(10))
     monkeypatch.setattr(
-        symbols, "_call_wickworks", lambda payload: ({"detail": "bad"}, 400, None)
+        symbols, "_call_ta", lambda payload: ({"detail": "bad"}, 400, None)
     )
 
     r = api_client.post(
@@ -121,8 +123,30 @@ def test_a_wickworks_rejection_reports_snake_case_and_legacy_keys(
 
     assert r.status_code == 502
     body = r.get_json()
+    assert body["ta_status"] == 400
+    assert body["ta_body"] == {"detail": "bad"}
+    assert "taStatus" not in body and "taBody" not in body
     assert body["wickworks_status"] == body["wickworksStatus"] == 400
     assert body["wickworks_body"] == body["wickworksBody"] == {"detail": "bad"}
+
+
+def test_rates_ta_answers_ta_disabled_when_the_engine_is_off(
+    api_client, patch_handler, monkeypatch
+):
+    from mt5api.handlers import symbols
+
+    monkeypatch.setattr(symbols, "TA_ENABLED", False)
+    called = []
+    monkeypatch.setattr(symbols, "_call_ta", lambda payload: called.append(payload))
+
+    r = api_client.post(
+        "/symbols/EURUSD/rates/ta?timeframe=H1&count=10",
+        json={"indicators": {"rsi": True}},
+    )
+
+    assert r.status_code == 503
+    assert r.get_json()["code"] == "TA_DISABLED"
+    assert called == []
 
 
 def test_top_passes_is_read_from_either_form_field():

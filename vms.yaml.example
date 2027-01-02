@@ -1,3 +1,6 @@
+# DEPRECATED. Put the `vms:` list in config/config.yaml instead (see the
+# commented example there and docs/multi-vm-setup.md). A vms.yaml is still
+# read, with a warning, when config.yaml has no `vms:`. See docs/deprecations.md.
 vms:
   - name: fast
     service: mt5

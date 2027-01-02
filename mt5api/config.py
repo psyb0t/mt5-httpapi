@@ -696,19 +696,82 @@ SYMBOL_SUFFIX_CONFIGURED = "symbol_suffix" in _terminal_config
 _SYMBOL_SUFFIX_RAW = _terminal_config.get("symbol_suffix")
 SYMBOL_SUFFIX = "" if _SYMBOL_SUFFIX_RAW is None else str(_SYMBOL_SUFFIX_RAW)
 
-# Wickworks TA sidecar — reachable only from the mt5 container's net namespace
-# (compose: network_mode: "service:mt5", no published ports). From inside the
-# Windows VM, the dockurr/windows gateway address 20.20.20.1 routes to the
-# shared netns where wickworks binds 0.0.0.0:8000.
-_wickworks_cfg = (load_yaml_config().get("wickworks") or {})
-WICKWORKS_URL = (
-    os.environ.get("WICKWORKS_URL")
-    or _wickworks_cfg.get("url")
-    or "http://20.20.20.1:8000/"
+# Technical analysis (TA) sidecar. It shares the VM container's network
+# namespace with no published port; from inside the Windows VM the dockurr
+# gateway address 20.20.20.1 reaches the sidecar bound to 0.0.0.0:8000.
+TA_KEY = "ta"
+#: Deprecated config.yaml block, read when `ta:` does not set the value.
+TA_LEGACY_KEY = "wickworks"
+TA_ENGINE_BLOOD_WICKS = "blood-wicks"
+#: Deprecated engine. Also the engine of a config that names none, so an
+#: upgrade never swaps the sidecar an install was set up with.
+TA_ENGINE_WICKWORKS = "wickworks"
+TA_ENGINE_OFF = "off"
+TA_ENGINES = (TA_ENGINE_BLOOD_WICKS, TA_ENGINE_WICKWORKS, TA_ENGINE_OFF)
+TA_DEFAULT_URL = "http://20.20.20.1:8000/"
+TA_DEFAULT_TIMEOUT = "30s"
+TA_DEFAULT_TIMEOUT_SECONDS = 30
+#: Environment overrides, the current name first, then the deprecated one.
+TA_URL_ENV = ("TA_URL", "WICKWORKS_URL")
+TA_TIMEOUT_ENV = ("TA_TIMEOUT", "WICKWORKS_TIMEOUT")
+
+
+def ta_settings(cfg, environ):
+    """The TA sidecar settings as (engine, url, timeout_seconds, warnings).
+
+    `ta:` in config.yaml wins over the deprecated `wickworks:` block, and
+    TA_URL / TA_TIMEOUT win over the deprecated WICKWORKS_URL /
+    WICKWORKS_TIMEOUT. Every deprecated source that supplies a value, and the
+    deprecated wickworks engine, adds a warning. An unknown engine falls back
+    to wickworks with a warning, so a typo never stops trading. Same engine
+    rule as ta_engine_setting in scripts/config_helper.py, which picks the
+    sidecar image; that script cannot import this module."""
+    warnings = []
+    ta_block = cfg.get(TA_KEY) if isinstance(cfg.get(TA_KEY), dict) else {}
+    legacy = cfg.get(TA_LEGACY_KEY) if isinstance(cfg.get(TA_LEGACY_KEY), dict) else {}
+
+    def pick(field, env_names, default):
+        for index, name in enumerate(env_names):
+            value = environ.get(name)
+            if not value:
+                continue
+            if index > 0:
+                warnings.append(f"{name} is deprecated; use {env_names[0]}")
+            return value
+        if ta_block.get(field):
+            return ta_block[field]
+        if legacy.get(field):
+            warnings.append(
+                f"config.yaml {TA_LEGACY_KEY}.{field} is deprecated; use {TA_KEY}.{field}"
+            )
+            return legacy[field]
+        return default
+
+    url = pick("url", TA_URL_ENV, TA_DEFAULT_URL)
+    timeout_raw = pick("timeout", TA_TIMEOUT_ENV, TA_DEFAULT_TIMEOUT)
+    timeout = parse_duration_to_seconds(timeout_raw) or TA_DEFAULT_TIMEOUT_SECONDS
+
+    engine = str(ta_block.get("engine") or TA_ENGINE_WICKWORKS).strip().lower()
+    if engine not in TA_ENGINES:
+        warnings.append(
+            f"{TA_KEY}.engine={engine!r} is not one of {', '.join(TA_ENGINES)}; "
+            f"using {TA_ENGINE_WICKWORKS}"
+        )
+        engine = TA_ENGINE_WICKWORKS
+    if engine == TA_ENGINE_WICKWORKS:
+        warnings.append(
+            f"the {TA_ENGINE_WICKWORKS} TA engine is deprecated; "
+            f"set {TA_KEY}.engine: {TA_ENGINE_BLOOD_WICKS}"
+        )
+    return engine, url, timeout, warnings
+
+
+TA_ENGINE, TA_URL, TA_TIMEOUT_SECONDS, _ta_warnings = ta_settings(
+    load_yaml_config(), os.environ
 )
-WICKWORKS_TIMEOUT_SECONDS = parse_duration_to_seconds(
-    os.environ.get("WICKWORKS_TIMEOUT") or _wickworks_cfg.get("timeout") or "30s"
-) or 30
+for _ta_warning in _ta_warnings:
+    _setting_warning("%s", _ta_warning)
+TA_ENABLED = TA_ENGINE != TA_ENGINE_OFF
 
 # Resolve TERMINAL_PATH: account-specific copy first, then base install
 _candidates = terminal_dir_candidates(BROKERS_DIR, BROKER, ACCOUNT, INSTANCE)

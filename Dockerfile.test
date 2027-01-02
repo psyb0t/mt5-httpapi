@@ -41,7 +41,8 @@ COPY tests ./tests
 # REAL template — a stub would assert nothing about what actually ships.
 # The signal copier tests load the shipped config templates and compare the
 # telethon-plus image pinned in the Makefile with the compose files.
-COPY requirements-api.txt requirements-mcpunifier.txt requirements-signals.txt requirements-test.txt docker-compose.yml.example docker-compose.yml.j2 run.sh Makefile ./
+# docker-compose.override.yml.example is checked against the generated file.
+COPY requirements-api.txt requirements-mcpunifier.txt requirements-signals.txt requirements-test.txt docker-compose.yml.example docker-compose.override.yml.example docker-compose.yml.j2 run.sh Makefile ./
 COPY config/config.yaml.example config/signals.yml.example ./config/
 COPY scripts/config_helper.py \
     scripts/start.bat \

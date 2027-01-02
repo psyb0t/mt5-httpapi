@@ -363,13 +363,13 @@ type RatesQuery struct {
 }
 
 // RatesTAQuery selects bars exactly like RatesQuery and forwards them to the
-// wickworks TA sidecar for indicator analysis. Indicators is the wickworks
-// indicator spec — a map of output-name -> (bool | flat-params-object). Add
-// "type": "<name>" inside the params object only when the output key differs
-// from the indicator name (e.g. running two RSIs under "rsi14" + "rsi21").
-// See the wickworks docs for the available indicator catalog. RecentBars is
-// inert in wickworks v0.3.x — accepted by the request schema but currently
-// unused; set Count appropriately or slice client-side to trim the response.
+// TA sidecar (blood-wicks, or the deprecated wickworks) for indicator
+// analysis. Indicators is the indicator spec: a map of output-name -> (bool |
+// flat-params-object). Add "type": "<name>" inside the params object only when
+// the output key differs from the indicator name (e.g. running two RSIs under
+// "rsi14" + "rsi21"). See the engine's docs for the indicator catalog.
+// RecentBars is accepted by the request schema but currently unused; set Count
+// appropriately or slice client-side to trim the response.
 type RatesTAQuery struct {
 	Timeframe  string
 	Count      int
@@ -380,7 +380,7 @@ type RatesTAQuery struct {
 }
 
 // RatesTAResponse mirrors POST /symbols/:symbol/rates/ta. TA is the raw
-// wickworks payload — left as RawMessage so callers can decode the shape
+// sidecar payload, left as RawMessage so callers can decode the shape
 // they asked for (e.g. number[] for rsi, {macd, signal, hist} for macd).
 type RatesTAResponse struct {
 	Symbol    string          `json:"symbol"`

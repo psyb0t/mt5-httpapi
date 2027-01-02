@@ -289,11 +289,12 @@ def build_mcp_server(
         to: str = "",
     ) -> dict[str, Any]:
         """Get OHLCV bars for one symbol/timeframe plus a technical-analysis
-        overlay computed by the wickworks sidecar (``POST
-        /symbols/{symbol}/rates/ta``).
+        overlay computed by the TA sidecar (``POST
+        /symbols/{symbol}/rates/ta``). Answers status 503 with code
+        ``TA_DISABLED`` when config.yaml sets ``ta.engine: off``.
 
         ``timeframe``: same values as ``get_rates``. ``indicators``: a
-        non-empty wickworks indicator spec object. ``count``/``from_``/``to``:
+        non-empty indicator spec object. ``count``/``from_``/``to``:
         same semantics as ``get_rates``.
         """
         query = _rates_query(timeframe, count, from_, to)

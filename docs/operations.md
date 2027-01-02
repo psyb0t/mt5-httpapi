@@ -18,7 +18,7 @@ The commands, ports, tunnels, locks, queues, and logs you need after the thing b
 - [Concurrency and backpressure](#concurrency-and-backpressure)
 - [Memory per API process](#memory-per-api-process)
 - [Many terminals per VM: the desktop heap](#many-terminals-per-vm-the-desktop-heap)
-- [VM recreate and the wickworks sidecar](#vm-recreate-and-the-wickworks-sidecar)
+- [VM recreate and the TA sidecar](#vm-recreate-and-the-ta-sidecar)
 - [Auto-recovery](#auto-recovery)
 - [The guest clock](#the-guest-clock)
 - [Logs](#logs)
@@ -31,11 +31,12 @@ make up          Fire up the VM (downloads ISO if needed)
 make down        Shut it down
 make logs        Tail the logs
 make status      Check VM and API status
+make compose-migrate  Back up a hand-managed docker-compose.yml and generate one from config.yaml
 make lint        Lint every .ps1/.sh script in a throwaway Docker image
 make format      Apply shfmt formatting to the .sh files in place
 make test        Run the complete automated test suite
 make test-unit   Run unit and contract tests in a throwaway Docker image
-make test-integration  Container-backed suites: nginx routing, MCP unifier, vm-watchdog, wickworks
+make test-integration  Container-backed suites: nginx routing, MCP unifier, vm-watchdog, wickworks, blood-wicks
 make test-go     Compile and race-test the public Go client
 make test-live   Test a running stack end to end (see below)
 make telegram-login  Log in to Telegram once for the signal copier (docs/signals.md)
@@ -110,6 +111,13 @@ pytest + testcontainers in [`tests/integration/`](https://github.com/psyb0t/mt5-
   a disposable Compose project.
 - **wickworks lifecycle** recreates and restarts a VM with and without its
   sidecar and checks which of those strand the sidecar's network namespace.
+- **blood-wicks lifecycle** runs the pinned blood-wicks image as the sidecar
+  and checks that its healthcheck fails once the VM is recreated alone and
+  passes again after the VM and the sidecar are recreated together.
+- **override example** layers `docker-compose.override.yml.example`, with every
+  block turned on and as copied, over a generated compose file and checks with
+  `docker compose config` that compose accepts both and that noVNC ends up on
+  loopback only.
 
 It runs on the host because it starts sibling containers through the docker
 socket. Its dependencies live in a reusable, gitignored `.venv-test/`; the
@@ -140,9 +148,18 @@ won't see until the VM boots. `make format` fixes whatever shfmt flags.
 
 `run.sh` writes an override you pass to `.env`, so a later `docker compose` command, including the vm-watchdog's recreate, publishes the same port. A later `make up` without the override keeps the port already in `.env`, so a second stack on other ports stays on them; pass the default (`NOVNC_PORT=8006 make up`) to go back.
 
-In single-VM mode, only these two ports leave the docker network. A [multi-VM deployment](multi-vm-setup.md) publishes one distinct noVNC port per VM while keeping the single nginx API port. Per-terminal ports from `config.yaml` stay container-internal: nginx routes each terminal path to the owning VM over docker DNS, then that container's iptables DNAT forwards it into Windows. The API binds to loopback (`127.0.0.1:8888`) by default; change the bind in `docker-compose.yml` for LAN exposure, or use a private access option below.
+In single-VM mode, only these two ports leave the docker network. A [multi-VM deployment](multi-vm-setup.md) publishes one distinct noVNC port per VM while keeping the single nginx API port. Per-terminal ports from `config.yaml` stay container-internal: nginx routes each terminal path to the owning VM over docker DNS, then that container's iptables DNAT forwards it into Windows. The API binds to loopback (`127.0.0.1:8888`) by default; use a private access option below for LAN or remote access.
 
-noVNC is not bound to loopback. `docker-compose.yml.example` publishes it as `"${NOVNC_PORT:-8006}:8006"` and the multi-VM template as `"<novnc_port>:8006"`, on every host interface, and it serves the VM desktop with the logged-in terminals; the `dockurr/windows` image asks for no password. Anyone on your network can click through it. In a single-VM setup, change the mapping in `docker-compose.yml` to `"127.0.0.1:${NOVNC_PORT:-8006}:8006"`. A multi-VM `docker-compose.yml` is rewritten by `config_helper.py generate_compose`, so a hand edit there is lost on the next regenerate: change the `ports:` lines in [`docker-compose.yml.j2`](https://github.com/psyb0t/mt5-httpapi/blob/master/docker-compose.yml.j2) to `"127.0.0.1:<port>:8006"` instead, or firewall the port.
+noVNC is not bound to loopback. The generated compose file publishes it as `"${NOVNC_PORT:-8006}:8006"`, or `"<novnc_port>:8006"` for a VM that sets `novnc_port`, on every host interface, and it serves the VM desktop with the logged-in terminals; the `dockurr/windows` image asks for no password. Anyone on your network can click through it. `make up` rewrites `docker-compose.yml`, so a hand edit there is lost on the next run. Rebind it in `docker-compose.override.yml` instead; [`docker-compose.override.yml.example`](https://github.com/psyb0t/mt5-httpapi/blob/master/docker-compose.override.yml.example) has this block. `!override` replaces the generated list rather than adding to it:
+
+```yaml
+services:
+  mt5:
+    ports: !override
+      - "127.0.0.1:${NOVNC_PORT:-8006}:8006"
+```
+
+Or firewall the port.
 
 ## Tailscale (optional)
 
@@ -161,13 +178,19 @@ The sidecar runs in TUN mode (`TS_USERSPACE=false`) so a real `tailscale0` inter
      login_server: ""   # for Headscale, set "https://headscale.your.domain"
    ```
 
-2. Uncomment the `tailscale` block in `docker-compose.yml`. (nginx is always on; there is nothing to uncomment for it.)
+2. Add the `tailscale` service to `docker-compose.override.yml`, next to the generated `docker-compose.yml`. If you do not have that file yet, start from the example, then remove the `# ` in front of `services:` and in front of every line of the Tailscale block:
+
+   ```bash
+   cp docker-compose.override.yml.example docker-compose.override.yml
+   ```
+
+   Do not add it to `docker-compose.yml` itself: `make up` rewrites that file on every run. (nginx is always on; there is nothing to add for it.) The block is in [`docker-compose.override.yml.example`](https://github.com/psyb0t/mt5-httpapi/blob/master/docker-compose.override.yml.example).
 
 3. `make up`. `run.sh` reads `config.yaml`, writes `TS_AUTHKEY` (and `TS_EXTRA_ARGS=--accept-dns=false --login-server=...` if Headscale) to `.env`, brings the stack up, waits for tailscaled to authenticate, and runs `tailscale serve reset` then `tailscale serve --bg --http=80 http://nginx:80` inside the sidecar to wire the tailnet :80 listener to nginx. It does that on every `make up` while `auth_key` is set and the sidecar is running; the Serve config also persists in `.data/tailscale/state`, so plain container restarts keep it.
 
 **State persistence**: tailnet identity lives in `.data/tailscale/state/`. `make down`/`make up` reuses the existing login: `TS_AUTHKEY` is consumed only on first auth (or after `rm -rf .data/tailscale/state`). Use a reusable auth key if you expect to wipe state.
 
-**Hostname**: the tailnet name comes from `TS_HOSTNAME` (default `mt5-httpapi`) on the `tailscale` service in `docker-compose.yml`.
+**Hostname**: the tailnet name comes from `TS_HOSTNAME` (default `mt5-httpapi`) on the `tailscale` service in `docker-compose.override.yml`.
 
 **Multi-terminal URL scheme**:
 ```
@@ -214,7 +237,7 @@ If you absolutely need this shit on the public internet, cloudflared can dial ou
      - service: http_status:404
    ```
 
-4. Uncomment the `cloudflared` block in `docker-compose.yml` and `make up`.
+4. Turn on the Cloudflare Tunnel block in `docker-compose.override.yml` (copy [`docker-compose.override.yml.example`](https://github.com/psyb0t/mt5-httpapi/blob/master/docker-compose.override.yml.example) to it first if you have none, then remove the `# ` in front of `services:` and the `cloudflared` lines), and `make up`. Editing `docker-compose.yml` itself does not last: `make up` rewrites it.
 
 **Public URL scheme**:
 ```
@@ -249,7 +272,8 @@ data/                        Generated and volatile data
   tailscale/state/           Tailscale identity and Serve config
   cloudflared/               Tunnel credentials and config (yours)
 .env                         Ports, token and sidecar settings, rewritten by make up
-docker-compose.yml           Seeded from docker-compose.yml.example, or generated from vms.yaml, on the first run; yours after that
+docker-compose.yml           Generated from config.yaml by every make up (unless hand-managed, see deprecations.md)
+docker-compose.override.yml  Your additions to it (Tailscale, Cloudflare Tunnel, port binds); never touched
 run.log                      Output of the last make up
 ```
 
@@ -292,9 +316,9 @@ Raising it is opt-in: set `desktop_heap_kb` in `config.yaml` (see [installation-
 
 Microsoft's [desktop heap article (KB 947246)](https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/desktop-heap-limitation-out-of-memory) advises against a second field above 20480 KB; it is written for Windows Server and interactive multi-user sessions. Tested with 65536 on Windows 11 Pro 22H2, build 22621.2283 (the dockur `VERSION: "11"` image), on a VM running about 50 terminals: `desktop_heap.py` raised the stock `SharedSection=1024,20480,768` to 65536 after saving it, left an already raised value alone, refused malformed `--kb` values and a restore with no saved original, and `--restore` wrote the stock value back. Booted from that stock value with `desktop_heap_kb: 65536`, `start.bat` raised it and saved the original, rebooted once, and the next boot logged `desktop heap ok (>= 65536 KB)`. An earlier version of the same 65536 KB change, applied unconditionally and without the backup, has run on two such VMs for about 6,000 backtests with no further 243 events and no 10053 launch aborts. Other Windows builds and values are untested.
 
-## VM recreate and the wickworks sidecar
+## VM recreate and the TA sidecar
 
-The wickworks TA sidecar shares a VM's network namespace via compose
+The TA sidecar (`mt5-ta` for the default VM, `<service>-ta` for the others) shares a VM's network namespace via compose
 `network_mode: service:<vm>`. Docker resolves that binding once, at container
 start, into an immutable `NetworkMode=container:<owner-id>`.
 
@@ -308,19 +332,22 @@ sidecar's netns does not.
 The correct recreate operation names the VM together with its sidecar:
 
 ```bash
-docker compose up -d --force-recreate mt5 wickworks
+docker compose up -d --force-recreate mt5 mt5-ta
 ```
 
 or, with the sidecar list discovered from the generated compose file:
 
 ```bash
 ./scripts/recreate-vm.sh mt5            # recreate mt5 + its sidecars
-./scripts/recreate-vm.sh mt5 mt5-b      # both VMs + their sidecars
+./scripts/recreate-vm.sh mt5 mt5-bulk   # both VMs + their sidecars
 ./scripts/recreate-vm.sh --dry-run mt5  # show what would be recreated
 ```
 
-This is covered by the real Compose lifecycle regression in
+The script reads the compose files `make up` uses, `docker-compose.override.yml` included. This is covered by the real Compose lifecycle regression in
 [`tests/integration/test_wickworks_lifecycle.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/integration/test_wickworks_lifecycle.py).
+
+With `ta.engine: blood-wicks` the sidecar runs blood-wicks. Its image holds only the `wicks` binary, so instead of the Python script its healthcheck runs `wicks healthcheck` with `HEALTHCHECK_REQUIRE_TCP` set to the gateway services the script probes. It fails the same way when stranded, and everything above applies to it unchanged ([`tests/integration/test_blood_wicks_lifecycle.py`](https://github.com/psyb0t/mt5-httpapi/blob/master/tests/integration/test_blood_wicks_lifecycle.py)).
+
 ## Auto-recovery
 
 The Windows VM(s) run inside `dockurr/windows` containers with a Docker healthcheck
@@ -348,7 +375,7 @@ Behavior:
   running `scripts/recreate-vm.sh <service>`, the same helper documented above
   and covered by `tests/integration/test_wickworks_lifecycle.py`. It does not
   use `docker restart`: that keeps the container ID but gives the VM a fresh
-  netns on start, which strands the wickworks sidecar exactly as recreating the
+  netns on start, which strands the TA sidecar exactly as recreating the
   VM alone does.
 - Acts **only** after its Docker health has stayed `unhealthy`
   for `WATCHDOG_RETRIES` consecutive healthcheck failures (default `10`),
@@ -610,11 +637,11 @@ A small alpine sidecar (`log-rotator`) rotates every `*.log` in each VM's log di
 
 Which log directories it walks:
 
-- The stock single-VM `docker-compose.yml.example` mounts `data/shared/logs/` and passes it as `LOG_DIR`.
-- A compose generated from `vms.yaml` mounts one directory per distinct VM `log_dir` and lists them all in `LOG_DIRS`, separated by colons. A VM that sets no `log_dir` writes to `/data/mt5-shared/logs`, so that directory is mounted and rotated too.
+- The generated compose file mounts one directory per distinct VM `log_dir` and lists them all in `LOG_DIRS`, separated by colons. A VM that sets no `log_dir` writes to `data/shared/logs/` (`/data/mt5-shared/logs` for a VM from the deprecated `vms.yaml`), so that directory is mounted and rotated too.
+- A hand-managed `docker-compose.yml` copied from the old `docker-compose.yml.example` mounts `data/shared/logs/` and passes it as `LOG_DIR`.
 - A listed directory that is not mounted is logged as `skipping <dir>: not mounted`, and the rotator still rotates the others.
 
-Override defaults via `docker-compose.yml`:
+Override defaults on the `log-rotator` service in `docker-compose.override.yml` ([`docker-compose.override.yml.example`](https://github.com/psyb0t/mt5-httpapi/blob/master/docker-compose.override.yml.example) has the block with every default):
 
 - `RETAIN_DAYS` (default `7`) - how many days of rotated shared logs and dated MT5 journals to keep
 - `INTERVAL` (default `3600`) - how often to check for the day boundary, in seconds

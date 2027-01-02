@@ -49,7 +49,7 @@ This API acts on a real brokerage account, and most mutations cannot be undone, 
 
 Read-only endpoints (`GET /account`, `GET /calendar`, `GET /calendar/updates`, `GET /symbols/*`, `GET /symbols/*/rates`, `GET /symbols/*/ticks`, `POST /symbols/*/rates/ta`, `GET /positions`, `GET /orders`, `GET /history/*`, `GET /backtest/*`, `GET /terminal`, `GET /ping`, and the Chart Deployments reads `GET /experts`, `GET /sets*`, `GET /deployments*`, `GET /charts`, `GET /loader`, `GET /webrequest`) need no per-action confirmation. Staging a new file with `POST /experts` or `POST /sets` changes nothing that runs until a deployment uses it.
 
-**Technical analysis.** `POST /symbols/<symbol>/rates/ta` returns OHLC bars and the indicators you ask for in one call. [wickworks](https://github.com/psyb0t/docker-wickworks) computes them server-side and returns series and levels, not buy or sell signals. Build interpretations in the consumer. See [Technical analysis](#technical-analysis).
+**Technical analysis.** `POST /symbols/<symbol>/rates/ta` returns OHLC bars and the indicators you ask for in one call. A TA sidecar ([blood-wicks](https://github.com/psyb0t/blood-wicks), or the deprecated [wickworks](https://github.com/psyb0t/docker-wickworks); same requests, same answers) computes them server-side and returns series and levels, not buy or sell signals. An install with `ta.engine: off` answers 503 with code `TA_DISABLED`. Build interpretations in the consumer. See [Technical analysis](#technical-analysis).
 
 ## Setup
 
@@ -184,9 +184,9 @@ For revisions, obtain a cursor from `GET /calendar/updates` and pass it as `afte
 
 ### Technical analysis
 
-`POST /symbols/<symbol>/rates/ta` takes the same query params as `/rates` (timeframe, count, from, to), JSON body carries the [wickworks](https://github.com/psyb0t/docker-wickworks) indicator spec. Response is `{symbol, timeframe, bars, ta}`: OHLC bars *and* analyzed indicator series in one round-trip. Skip the local pandas circus: wickworks does the math server-side and returns primitives, not magical buy/sell bullshit. Build interpretations in the consumer.
+`POST /symbols/<symbol>/rates/ta` takes the same query params as `/rates` (timeframe, count, from, to), JSON body carries the indicator spec. Response is `{symbol, timeframe, bars, ta}`: OHLC bars *and* analyzed indicator series in one round-trip. Skip the local pandas circus: the TA sidecar does the math server-side and returns primitives, not magical buy/sell bullshit. Build interpretations in the consumer.
 
-Full catalog with all indicator types, params, output shapes, and SMC primitives is documented at [github.com/psyb0t/docker-wickworks](https://github.com/psyb0t/docker-wickworks#available-indicators).
+Full catalog with all indicator types, params, output shapes, and SMC primitives is documented at [github.com/psyb0t/blood-wicks](https://github.com/psyb0t/blood-wicks) and [github.com/psyb0t/docker-wickworks](https://github.com/psyb0t/docker-wickworks#available-indicators); both engines take the same spec.
 
 ```bash
 # RSI + MACD + Bollinger Bands on the last 200 H1 bars.
@@ -232,9 +232,9 @@ Response shape (keys under `ta` mirror the keys in your `indicators` object):
 
 SMC objects carry `originAt`, `confirmedAt` and `observedAsOf`. The default view is a last-bar snapshot; for backtests pass `{"history": true}` on `orderBlocks`, `fvg`, `bosChoch` or `swingLevels` and use each object only from its `confirmedAt` bar on.
 
-Wickworks is **primitives-only**: no built-in divergence detection, no MA-cross events, no golden/death-cross tagging. Build those in the consumer over the raw series.
+The sidecar is **primitives-only**: no built-in divergence detection, no MA-cross events, no golden/death-cross tagging. Build those in the consumer over the raw series.
 
-Each indicator declares its minimum bar requirement (e.g. `sma(200)` needs 200 bars). If you under-feed it, the server returns HTTP 502 wrapping a wickworks 400 with a per-indicator deficit list, so you see exactly which indicators need more bars, not just a generic "insufficient bars" error.
+Each indicator declares its minimum bar requirement (e.g. `sma(200)` needs 200 bars). If you under-feed it, the server returns HTTP 502 wrapping the sidecar's 400 (`ta_status`, `ta_body`) with a per-indicator deficit list, so you see exactly which indicators need more bars, not just a generic "insufficient bars" error.
 
 **Pre-flight tips:**
 - Match `count` to your slowest indicator's lookback × 2 (e.g. `sma(200)` → fetch at least 400 bars for warmup + signal).
@@ -443,7 +443,8 @@ in the URL determines which credentials are injected into the run's `[Common]`
 section. Only one tester runs at a time per API process; extra submissions
 queue. Responses below use snake_case field names. The old camelCase names
 still show up alongside them in responses, and request bodies still accept
-either one, but the camelCase names are deprecated and go away in v5.0.0.
+either one, but the camelCase names are deprecated and go away in a future
+major release.
 
 The expert and set file can be uploaded inline OR referenced by name from the
 server's host-managed pool of experts (`.ex5`) and sets (`.set`).

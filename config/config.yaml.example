@@ -88,13 +88,42 @@ disable_terminal_mcp: false
 # utc_offset ("6h", "30m", "3h30m"). POST /backtest can override per job.
 backtest_timeout: "6h"
 
-# Wickworks TA sidecar — used by POST /symbols/<symbol>/rates/ta.
-# Default URL points at the dockurr gateway IP so the Windows VM can reach
-# the wickworks container that shares mt5's net namespace. Override only
-# if you change the docker-compose networking.
-wickworks:
+# Technical analysis sidecar, used by POST /symbols/<symbol>/rates/ta. One
+# runs beside each VM, in that VM's network namespace.
+# engine: blood-wicks, off (no sidecar; the route answers 503 TA_DISABLED),
+#   or wickworks (deprecated; also what a config without `engine` gets).
+# url: where the API inside the VM reaches it. The default is the dockurr
+#   gateway address; change it only if you change the compose networking.
+#   TA_URL in the environment wins.
+# timeout: how long the API waits for an answer. TA_TIMEOUT wins.
+# The old `wickworks:` block (url, timeout) and the WICKWORKS_URL and
+# WICKWORKS_TIMEOUT variables still work and are deprecated: see
+# docs/deprecations.md.
+ta:
+  engine: blood-wicks
   url: "http://20.20.20.1:8000/"
   timeout: "30s"
+
+# VMs. Leave this out for the single VM most installs run: it is named
+# `default`, its service is `mt5`, and it gets 4G of RAM, 2 cores, a 32G disk
+# in ./data/storage, a 512M memory limit and a 5G swap limit. To split
+# terminals across several VMs, list them here and give each terminal a `vm:`.
+# Every field except name is optional; see docs/multi-vm-setup.md for all of
+# them. `ta: false` on a VM runs no TA sidecar beside it. This replaces the
+# deprecated vms.yaml.
+# vms:
+#   - name: fast
+#     service: mt5
+#     cpuset: "0-3"
+#     ram: "8G"
+#     cpu_cores: 4
+#     disk_size: "64G"
+#     novnc_port: 8006
+#   - name: bulk
+#     service: mt5-b
+#     cpuset: "4-7"
+#     novnc_port: 8007
+#     ta: false
 
 tailscale:
   auth_key: ""       # needed by the tailscale sidecar, which runs only once its docker-compose.yml block is uncommented
@@ -199,7 +228,7 @@ accounts:
 # notifications: optional per-terminal override of the top-level
 #   notifications block. `false` turns notifications off for this terminal;
 #   `push: {metaquotes_ids: [...]}` replaces only the keys it names.
-# vm: optional VM name from vms.yaml. Routes this terminal's API to the
+# vm: optional VM name from `vms:` above. Routes this terminal's API to the
 #   specified VM container. Absent = default (routes to "mt5").
 #   See docs/multi-vm-setup.md for multi-VM setup.
 # symbol_suffix: optional broker-specific suffix appended to [Tester].Symbol

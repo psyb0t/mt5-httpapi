@@ -18,7 +18,7 @@ client
           │
   Windows VM(s) ── one MT5 terminal + Python API process per configured terminal
           │
-  wickworks sidecar for requested technical-analysis calculations
+  TA sidecar (blood-wicks) for requested technical-analysis calculations
 ```
 
 It runs as many brokers, accounts and cloned terminal instances as the host can hold. Over HTTP you get terminal state, symbols, ticks, bars with server-side indicators, orders, positions, history, Strategy Tester jobs, MQL5 compiling, file access and EA deployment onto charts. The same surface is available as MCP tools, per terminal or through one unified endpoint.
@@ -51,6 +51,7 @@ The first run installs Windows, Python and MT5, which takes 10 to 15 minutes. [I
 | Size the host and configure accounts, terminals and sidecars | [Installation and configuration](installation-and-configuration.md) |
 | Run Make targets, open ports, reach the API remotely, read logs | [Operations](operations.md) |
 | Split terminals across several VMs or NUMA nodes | [Multi-VM setup](multi-vm-setup.md) |
+| Move off deprecated settings, files and response keys | [Deprecations](deprecations.md) |
 | Learn the routing, auth, health and terminal endpoints | [REST API](rest-api.md) |
 | Pull symbols, ticks, bars and server-side TA | [Market data](market-data.md) |
 | Place and close trades, read orders, positions and history | [Trading and history](trading-and-history.md) |

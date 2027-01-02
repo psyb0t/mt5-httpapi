@@ -10,7 +10,7 @@ with_legacy_keys and accept_snake_keys.
 Request bodies that took camelCase keys accept the snake_case form too.
 
 Only the API's own field names are converted. Data maps keep their keys as
-they are: an EA's input names, optimization result columns, a wickworks
+they are: an EA's input names, optimization result columns, a TA sidecar
 indicator spec.
 """
 from __future__ import annotations

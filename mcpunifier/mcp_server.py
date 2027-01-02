@@ -505,10 +505,12 @@ def build_mcp_server(settings: Settings, client: TerminalClient) -> FastMCP:
         instance: str = DEFAULT_INSTANCE,
     ) -> dict[str, Any]:
         """Get OHLCV bars plus a technical-analysis overlay computed by the
-        wickworks sidecar (``POST /symbols/{symbol}/rates/ta``).
+        TA sidecar (``POST /symbols/{symbol}/rates/ta``). Raises
+        TerminalRejected with status 503 and code ``TA_DISABLED`` when
+        config.yaml sets ``ta.engine: off``.
 
         ``timeframe``: same values as ``get_rates``. ``indicators``: a non-empty
-        wickworks indicator spec object. ``count``/``from_``/``to``: same
+        indicator spec object. ``count``/``from_``/``to``: same
         semantics as ``get_rates``.
         """
         query = _rates_query(timeframe, count, from_, to)

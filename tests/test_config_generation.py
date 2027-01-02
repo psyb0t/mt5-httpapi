@@ -64,6 +64,12 @@ WICKWORKS_IMAGE = (
     "ec701817095b346e1f26ef5099588db8e6c4a3d4ba8562d8c078fd22434c8987"
 )
 
+BLOOD_WICKS_IMAGE = (
+    "psyb0t/blood-wicks:v0.2.0@sha256:"
+    "37dd4b992007d52ada97567d9ccc401438038d9d484fea7a7fd854a2ff122c28"
+)
+BLOOD_WICKS_HEALTHCHECK = ["CMD", "/usr/local/bin/wicks", "healthcheck"]
+
 
 HELPER_PATH = Path(__file__).resolve().parents[1] / "scripts" / "config_helper.py"
 COMPOSE_TEMPLATE = Path(__file__).resolve().parents[1] / "docker-compose.yml.j2"
@@ -313,20 +319,30 @@ def test_a_real_vms_yaml_still_defines_the_vm_list(tmp_path):
     assert vms.stdout.split() == ["fast", "bulk"]
 
 
-def test_generate_compose_refuses_to_render_the_example_topology(tmp_path):
-    """It overwrites the user's docker-compose.yml, so with no vms.yaml it
-    must not quietly render the example's VMs (or the default VM, which has no
-    ram or disk size for the template to use)."""
+def test_without_any_topology_generate_compose_renders_the_default_vm_not_the_examples(
+    tmp_path,
+):
+    """With no `vms:` in config.yaml and no vms.yaml, the compose file is the
+    single default VM with the sizes docker-compose.yml.example used to seed,
+    never the two VMs of vms.yaml.example."""
     script = _checkout_with_only_the_example_topology(tmp_path)
     shutil.copy(COMPOSE_TEMPLATE, tmp_path / "docker-compose.yml.j2")
-    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
 
     result = _run_helper(script, "generate_compose")
 
-    assert result.returncode == 1
-    assert "vms.yaml not found" in result.stderr
-    assert "vms.yaml.example" in result.stderr
-    assert (tmp_path / "docker-compose.yml").read_text(encoding="utf-8") == "services: {}\n"
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
+    services = yaml.safe_load(text)["services"]
+    assert "mt5-b" not in services
+    vm = services["mt5"]
+    assert vm["environment"]["RAM_SIZE"] == "4G"
+    assert vm["environment"]["CPU_CORES"] == "2"
+    assert vm["environment"]["DISK_SIZE"] == "32G"
+    assert "./data/storage:/storage" in vm["volumes"]
+    assert "./data/shared:/shared" in vm["volumes"]
+    assert vm["deploy"]["resources"]["limits"]["memory"] == "512M"
+    assert vm["memswap_limit"] == "5G"
+    assert services["mt5-ta"]["network_mode"] == "service:mt5"
 
 
 def test_live_terminal_ini_declares_no_startup_expert(tmp_path, monkeypatch):
@@ -417,25 +433,96 @@ def test_a_terminal_can_opt_out_even_when_chartctl_is_on(tmp_path, monkeypatch):
     assert "[StartUp]" not in outpath.read_text(encoding="utf-8")
 
 
-def test_clean_start_uses_single_vm_compose_without_explicit_topology(tmp_path):
-    repo_root = Path(__file__).resolve().parents[1]
-    run_script = (repo_root / "run.sh").read_text(encoding="utf-8")
-    bootstrap = run_script.split("# Check for KVM", 1)[0]
-    compose_example = (repo_root / "docker-compose.yml.example").read_text(
-        encoding="utf-8"
-    )
+def test_run_sh_may_regenerate_only_a_missing_or_generated_compose_file(tmp_path):
+    """run.sh asks `compose_is_generated` before regenerating. A file without
+    the generated header is a hand-managed one the user still owns, so the
+    answer for it is no (exit 1) and it is left as it is."""
+    script = _checkout_with_only_the_example_topology(tmp_path)
+    shutil.copy(COMPOSE_TEMPLATE, tmp_path / "docker-compose.yml.j2")
+    compose = tmp_path / "docker-compose.yml"
 
-    (tmp_path / "run.sh").write_text(bootstrap, encoding="utf-8")
-    (tmp_path / "docker-compose.yml.example").write_text(
-        compose_example,
-        encoding="utf-8",
-    )
+    assert _run_helper(script, "compose_is_generated").returncode == 0
 
-    subprocess.run(["bash", str(tmp_path / "run.sh")], cwd=tmp_path, check=True)
+    assert _run_helper(script, "generate_compose").returncode == 0
+    assert _run_helper(script, "compose_is_generated").returncode == 0
 
-    assert (tmp_path / "docker-compose.yml").read_text(
-        encoding="utf-8"
-    ) == compose_example
+    compose.write_text("services: {}\n", encoding="utf-8")
+    assert _run_helper(script, "compose_is_generated").returncode == 1
+    assert compose.read_text(encoding="utf-8") == "services: {}\n"
+
+
+def test_compose_migrate_keeps_the_hand_managed_file_and_generates_a_new_one(tmp_path):
+    script = _checkout_with_only_the_example_topology(tmp_path)
+    shutil.copy(COMPOSE_TEMPLATE, tmp_path / "docker-compose.yml.j2")
+    hand_managed = "services:\n  mt5: {}\n"
+    (tmp_path / "docker-compose.yml").write_text(hand_managed, encoding="utf-8")
+
+    result = _run_helper(script, "compose_migrate")
+
+    assert result.returncode == 0, result.stderr
+    backups = list(tmp_path.glob("docker-compose.yml.bak-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == hand_managed
+    assert _run_helper(script, "compose_is_generated").returncode == 0
+    services = yaml.safe_load((tmp_path / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert "mt5-ta" in services["services"]
+
+
+OVERRIDE_EXAMPLE = Path(__file__).resolve().parents[1] / "docker-compose.override.yml.example"
+# The example's notes start with "##"; every YAML line is commented with "# ",
+# which the user removes to turn that line on.
+OVERRIDE_NOTE_PREFIX = "##"
+OVERRIDE_COMMENT_PREFIX = "# "
+OVERRIDE_EXAMPLE_SERVICES = {"tailscale", "cloudflared", "mt5", "log-rotator"}
+LOOPBACK_BIND_PREFIX = "127.0.0.1:"
+
+
+class _ComposeLoader(yaml.SafeLoader):
+    """SafeLoader plus compose's `!override` tag, which marks a list that
+    replaces the base file's list instead of extending it."""
+
+
+_ComposeLoader.add_constructor(
+    "!override",
+    lambda loader, node: loader.construct_sequence(node),
+)
+
+
+def _override_example_fully_uncommented():
+    """The example with every block turned on, the way a user does it."""
+    lines = []
+    for line in OVERRIDE_EXAMPLE.read_text(encoding="utf-8").splitlines():
+        if line.startswith(OVERRIDE_NOTE_PREFIX):
+            continue
+        if line.startswith(OVERRIDE_COMMENT_PREFIX):
+            line = line[len(OVERRIDE_COMMENT_PREFIX):]
+        lines.append(line)
+    return yaml.load("\n".join(lines), Loader=_ComposeLoader)
+
+
+def test_the_override_example_copied_as_is_changes_nothing():
+    """`cp` without editing must give compose an empty file, which it accepts.
+    A bare `services:` left on would make compose refuse to start."""
+    assert yaml.safe_load(OVERRIDE_EXAMPLE.read_text(encoding="utf-8")) is None
+
+
+def test_the_override_example_fits_the_generated_compose_file(tmp_path, monkeypatch):
+    """The example changes services by name and shows the log rotator's
+    defaults. A renamed service or a changed default in the template would
+    leave the example silently adding a new service or lying about a default."""
+    generated = _generate_compose(tmp_path, monkeypatch, ta={"engine": "blood-wicks"})
+
+    override = _override_example_fully_uncommented()["services"]
+
+    assert set(override) == OVERRIDE_EXAMPLE_SERVICES
+    added = {"tailscale", "cloudflared"}
+    assert not added & set(generated)
+    for name in OVERRIDE_EXAMPLE_SERVICES - added:
+        assert name in generated
+    for key, value in override["log-rotator"]["environment"].items():
+        assert generated["log-rotator"]["environment"][key] == value
+    assert all(port.startswith(LOOPBACK_BIND_PREFIX) for port in override["mt5"]["ports"])
+    assert "@sha256:" in override["tailscale"]["image"]
 
 
 def test_generate_compose_emits_one_service_per_vm(tmp_path, monkeypatch):
@@ -500,6 +587,167 @@ def test_generate_compose_gives_wickworks_a_self_healing_healthcheck(
         assert "./scripts/wickworks-healthcheck.py:/wickworks-healthcheck.py:ro" in svc["volumes"]
         hc = svc["healthcheck"]["test"]
         assert hc == ["CMD", "python", "/wickworks-healthcheck.py"]
+
+
+def _generate_compose(tmp_path, monkeypatch, vms_yaml=None, **config):
+    """Run generate_compose with config.yaml holding `config` (a `ta:` block,
+    a `vms:` list) and, when given, the deprecated vms.yaml holding vms_yaml."""
+    helper = _load_config_helper_module()
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump(
+            {
+                "api_token": "test-token",
+                "terminals": [{"broker": "acme", "account": "main", "port": 5001}],
+                **config,
+            }
+        ),
+        encoding="utf-8",
+    )
+    vms_path = _write_vms(tmp_path, vms_yaml) if vms_yaml else tmp_path / "absent-vms.yaml"
+    outpath = tmp_path / "docker-compose.yml"
+    monkeypatch.setattr(helper, "CONFIG_PATH", str(config_path))
+    monkeypatch.setattr(helper, "VMS_PATH", str(vms_path))
+    monkeypatch.setattr(helper, "COMPOSE_TEMPLATE_PATH", str(COMPOSE_TEMPLATE))
+    monkeypatch.setattr(helper, "COMPOSE_OUTPUT_PATH", str(outpath))
+    monkeypatch.setattr("sys.argv", ["config_helper.py", "generate_compose"])
+    helper.main()
+    return yaml.safe_load(outpath.read_text(encoding="utf-8"))["services"]
+
+
+def _wickworks_healthcheck_gateways():
+    """The HEALTHCHECK_REQUIRE_TCP value naming the gateway host and ports
+    scripts/wickworks-healthcheck.py probes by default."""
+    path = HELPER_PATH.parent / "wickworks-healthcheck.py"
+    spec = importlib.util.spec_from_file_location("wickworks_healthcheck_test", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return ",".join(f"{module.GATEWAY_HOST}:{port}" for port in module.GATEWAY_PORTS)
+
+
+def _sidecars(services):
+    """Sidecar service name -> the VM service whose network namespace it uses."""
+    return {
+        name: svc["network_mode"].removeprefix("service:")
+        for name, svc in services.items()
+        if str(svc.get("network_mode", "")).startswith("service:")
+    }
+
+
+def test_blood_wicks_engine_runs_one_blood_wicks_sidecar_per_config_vm(
+    tmp_path, monkeypatch
+):
+    services = _generate_compose(
+        tmp_path,
+        monkeypatch,
+        ta={"engine": "blood-wicks"},
+        vms=[{"name": "fast"}, {"name": "bulk"}],
+    )
+
+    assert _sidecars(services) == {"mt5-fast-ta": "mt5-fast", "mt5-bulk-ta": "mt5-bulk"}
+    for name in ("mt5-fast-ta", "mt5-bulk-ta"):
+        sidecar = services[name]
+        assert sidecar["image"] == BLOOD_WICKS_IMAGE
+        assert sidecar["healthcheck"]["test"] == BLOOD_WICKS_HEALTHCHECK
+        assert "volumes" not in sidecar
+
+
+def test_blood_wicks_healthcheck_probes_the_same_gateways_as_the_wickworks_script(
+    tmp_path, monkeypatch
+):
+    """blood-wicks has no Python, so its orphan check is HEALTHCHECK_REQUIRE_TCP.
+    It must probe the gateway services the wickworks script probes, or a
+    stranded blood-wicks sidecar stays healthy and the vm-watchdog never
+    recovers it."""
+    services = _generate_compose(tmp_path, monkeypatch, ta={"engine": "blood-wicks"})
+
+    env = services["mt5-ta"]["environment"]
+    assert env["HEALTHCHECK_REQUIRE_TCP"] == _wickworks_healthcheck_gateways()
+
+
+@pytest.mark.parametrize(
+    "ta_block",
+    [
+        pytest.param({}, id="no engine"),
+        pytest.param({"engine": "wickworks"}, id="wickworks"),
+    ],
+)
+def test_the_deprecated_wickworks_engine_is_kept_and_warns(
+    tmp_path, monkeypatch, capsys, ta_block
+):
+    services = _generate_compose(tmp_path, monkeypatch, ta=ta_block)
+
+    assert services["mt5-ta"]["image"] == WICKWORKS_IMAGE
+    assert "wickworks TA engine is deprecated" in capsys.readouterr().err
+
+
+def test_engine_off_runs_no_sidecar(tmp_path, monkeypatch):
+    services = _generate_compose(
+        tmp_path, monkeypatch, ta={"engine": "off"}, vms=[{"name": "fast"}, {"name": "bulk"}]
+    )
+
+    assert _sidecars(services) == {}
+
+
+def test_a_vm_with_ta_false_gets_no_sidecar(tmp_path, monkeypatch):
+    services = _generate_compose(
+        tmp_path,
+        monkeypatch,
+        ta={"engine": "blood-wicks"},
+        vms=[{"name": "fast"}, {"name": "bulk", "ta": False}],
+    )
+
+    assert _sidecars(services) == {"mt5-fast-ta": "mt5-fast"}
+
+
+def test_generate_compose_refuses_an_unknown_ta_engine(tmp_path, monkeypatch, capsys):
+    """A typo must not quietly run the deprecated engine when the user asked
+    for another one, and must leave the existing compose file alone."""
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        _generate_compose(tmp_path, monkeypatch, ta={"engine": "bloodwicks"})
+
+    assert exc.value.code == 1
+    assert "'bloodwicks'" in capsys.readouterr().err
+    assert (tmp_path / "docker-compose.yml").read_text(encoding="utf-8") == "services: {}\n"
+
+
+def test_the_deprecated_vms_yaml_still_works_and_warns(tmp_path, monkeypatch, capsys):
+    """An install that still has vms.yaml keeps its sidecar names and its
+    /data/mt5-shared mount, so upgrading changes nothing it runs."""
+    services = _generate_compose(
+        tmp_path, monkeypatch, vms_yaml=TWO_VMS_WITH_WICKWORKS, ta={"engine": "blood-wicks"}
+    )
+
+    assert _sidecars(services) == {"wickworks": "mt5", "wickworks-b": "mt5-b"}
+    assert services["wickworks"]["image"] == BLOOD_WICKS_IMAGE
+    assert "/data/mt5-shared:/shared" in services["mt5"]["volumes"]
+    assert "vms.yaml is deprecated" in capsys.readouterr().err
+
+
+def test_a_vms_yaml_vm_without_wickworks_service_gets_no_sidecar(tmp_path, monkeypatch):
+    services = _generate_compose(
+        tmp_path, monkeypatch, vms_yaml=TWO_VMS, ta={"engine": "blood-wicks"}
+    )
+
+    assert _sidecars(services) == {}
+
+
+def test_config_yaml_vms_win_over_vms_yaml(tmp_path, monkeypatch, capsys):
+    services = _generate_compose(
+        tmp_path,
+        monkeypatch,
+        vms_yaml=TWO_VMS_WITH_WICKWORKS,
+        ta={"engine": "blood-wicks"},
+        vms=[{"name": "default"}],
+    )
+
+    assert _sidecars(services) == {"mt5-ta": "mt5"}
+    assert "mt5-b" not in services
+    assert "./data/shared:/shared" in services["mt5"]["volumes"]
+    assert "vms.yaml is ignored" in capsys.readouterr().err
 
 
 def test_log_rotator_mounts_only_logs_and_terminal_journals(tmp_path, monkeypatch):

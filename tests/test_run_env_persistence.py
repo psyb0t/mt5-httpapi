@@ -290,6 +290,10 @@ def _run_copy_of_run_sh(tmp_path, project_dir_value):
     script = tmp_path / "run.sh"
     shutil.copy(RUN_SH, script)
     script.chmod(0o755)
+    # A placeholder ISO so a run past the guard fails on the missing scripts
+    # instead of downloading Windows.
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "win.iso").write_bytes(b"")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SKIP_KVM_CHECK": "1"}
     if project_dir_value is not None:
         env["MT5_PROJECT_DIR"] = project_dir_value
@@ -303,7 +307,7 @@ def test_run_sh_refuses_a_project_dir_that_is_another_checkout(tmp_path):
     assert res.returncode == 1
     assert "MT5_PROJECT_DIR is" in res.stdout + res.stderr
     # It stopped before doing any of run.sh's work in the directory.
-    assert not (tmp_path / "data").exists()
+    assert not (tmp_path / "data" / "storage").exists()
     assert not (tmp_path / ".env").exists()
 
 
@@ -315,16 +319,18 @@ def test_run_sh_accepts_the_same_checkout_through_a_symlink(tmp_path):
         res = _run_copy_of_run_sh(tmp_path, str(link))
     finally:
         link.unlink()
-    # Past the guard it fails later, on the missing compose sources - the
-    # point is only that the guard did not fire.
+    # Past the guard it fails later, on the scripts this bare copy lacks; the
+    # point is only that the guard did not fire and the run went on.
     assert "MT5_PROJECT_DIR is" not in res.stdout + res.stderr
-    assert "neither vms.yaml" in res.stdout + res.stderr
+    assert res.returncode != 0
+    assert (tmp_path / "data" / "storage").is_dir()
 
 
 def test_run_sh_derives_the_project_dir_when_unset(tmp_path):
     res = _run_copy_of_run_sh(tmp_path, None)
     assert "MT5_PROJECT_DIR is" not in res.stdout + res.stderr
-    assert "neither vms.yaml" in res.stdout + res.stderr
+    assert res.returncode != 0
+    assert (tmp_path / "data" / "storage").is_dir()
 
 
 @pytest.mark.skipif(
@@ -416,7 +422,9 @@ def test_the_watchdog_retries_reach_the_vm_healthcheck_and_the_watchdog(tmp_path
             "name": "one", "service": "mt5", "cpuset": "", "ram": "4G", "cpu_cores": 2,
             "disk_size": "32G", "storage": "./data/storage", "log_dir": "",
         }
-        text = jinja2.Template(text).render(vms=[vm], enable_mcpunifier=True)
+        text = jinja2.Template(text).render(
+            vms=[vm], enable_mcpunifier=True, shared_dir="./data/shared"
+        )
     (tmp_path / "docker-compose.yml").write_text(text, encoding="utf-8")
 
     def limits():

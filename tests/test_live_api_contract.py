@@ -339,11 +339,11 @@ def test_rates_ta_returns_bars_and_the_ta_payload(api_client, patch_handler, mon
 
     captured_payload = {}
 
-    def _fake_call_wickworks(payload):
+    def _fake_call_ta(payload):
         captured_payload.update(payload)
         return {"rsi14": [50.0]}, 200, None
 
-    monkeypatch.setattr(symbols_handler, "_call_wickworks", _fake_call_wickworks)
+    monkeypatch.setattr(symbols_handler, "_call_ta", _fake_call_ta)
 
     resp = api_client.post(
         f"/symbols/{SYMBOL}/rates/ta?timeframe=H1&count=200",

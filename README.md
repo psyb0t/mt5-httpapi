@@ -35,7 +35,7 @@ Rather watch the damn thing than read about it? The walkthrough goes from `git c
 - **Real MT5 on real Windows**: no Wine, no pretending, no compatibility-layer roulette.
 - **As many brokers, accounts, and terminal clones as your machine can stomach**, all behind one nginx port.
 - **The useful MT5 shit over HTTP**: terminal state, market data, orders, positions, history, and Strategy Tester jobs.
-- **Built-in technical analysis**: [wickworks](https://github.com/psyb0t/docker-wickworks) calculates indicators and SMC primitives server-side without exposing its own port.
+- **Built-in technical analysis**: a sidecar calculates indicators and SMC primitives server-side without exposing its own port. Set `ta.engine: blood-wicks` in `config.yaml` for the [compiled engine](https://psyb0t.github.io/mt5-httpapi/market-data/#rates-with-technical-analysis), which gives the same answers as the deprecated [wickworks](https://github.com/psyb0t/docker-wickworks) 13 to 14 times faster.
 - **MCP for the robot overlords**: one endpoint per terminal or one unified endpoint for the whole pile, plus Claude Code, Codex, and OpenClaw integrations.
 - **Optional Telegram signal copier**: follow signal channels or a websocket feed and place their trades on as many accounts as you want, each with its own sizing and open-trade limits. Off until you turn it on. See [Signal copier](https://psyb0t.github.io/mt5-httpapi/signals/).
 - **Optional multi-VM fuckery**: spread terminals across VMs or NUMA nodes, then reach them through Tailscale or Cloudflare Tunnel if you need to.
@@ -116,10 +116,10 @@ client
           │
   Windows VM(s) ── one MT5 terminal + Python API process per configured terminal
           │
-  wickworks sidecar for requested technical-analysis calculations
+  TA sidecar (blood-wicks) for requested technical-analysis calculations
 ```
 
-`config/config.yaml` controls the accounts, terminals, ports, auth, broker UTC offsets, and whether a terminal is for live trading or backtests. Add a real `vms.yaml` when one Windows VM is not enough; leave it out and the normal single-VM setup keeps working.
+`config/config.yaml` controls the accounts, terminals, ports, auth, broker UTC offsets, whether a terminal is for live trading or backtests, the TA engine, and the VM list. `make up` writes `docker-compose.yml` from it every time; put your own additions in `docker-compose.override.yml`, starting from `docker-compose.override.yml.example` (Tailscale, Cloudflare Tunnel, noVNC on loopback, log rotation). Add a `vms:` list when one Windows VM is not enough; leave it out and the normal single-VM setup keeps working. Upgrading from an older layout (`vms.yaml`, a hand-edited `docker-compose.yml`, the `wickworks:` block)? Everything still works; [the deprecations page](https://psyb0t.github.io/mt5-httpapi/deprecations/) says how to move.
 
 ## Where the fuck is everything documented?
 
@@ -138,6 +138,7 @@ The old README became a massive wall of API shit, so the details now live on the
 | Copy working curl and Go examples instead of guessing | [Clients and examples](https://psyb0t.github.io/mt5-httpapi/clients-and-examples/) |
 | Operate the bastard: Make targets, ports, remote access, concurrency, and logs | [Operations](https://psyb0t.github.io/mt5-httpapi/operations/) |
 | Split terminals across several Windows VMs or NUMA nodes | [Multi-VM setup](https://psyb0t.github.io/mt5-httpapi/multi-vm-setup/) |
+| Move off deprecated settings, files and response keys | [Deprecations](https://psyb0t.github.io/mt5-httpapi/deprecations/) |
 | Deploy EAs onto charts over HTTP instead of clicking through the Navigator | [Chart Deployments](https://psyb0t.github.io/mt5-httpapi/chart-deployments/) |
 | Make your own resident EA speak the chart loader's file protocol | [Chart Control Protocol](https://psyb0t.github.io/mt5-httpapi/chart-control-protocol/) |
 | Push libraries, DLLs and data into a terminal, zipped or not, and read its files and logs back | [File API](https://psyb0t.github.io/mt5-httpapi/files/) |
@@ -166,7 +167,7 @@ curl -H "Authorization: Bearer $MT5_API_TOKEN" \
 
 That is just the hello-world shit. The [REST API docs](https://psyb0t.github.io/mt5-httpapi/rest-api/) link to every endpoint and response shape.
 
-JSON keys are snake_case everywhere, the same as the MT5 fields the API passes through (`time_msc`, `volume_real`). The backtest and TA routes used to answer in camelCase (`jobId`, `startedAt`, `wickworksStatus`), so for now they still send those keys next to the snake_case ones and still accept camelCase in request bodies. **The camelCase keys are deprecated and go away in v5.0.0.** Move your clients to the snake_case names.
+JSON keys are snake_case everywhere, the same as the MT5 fields the API passes through (`time_msc`, `volume_real`). The backtest and TA routes used to answer in camelCase (`jobId`, `startedAt`, `wickworksStatus`), so for now they still send those keys next to the snake_case ones and still accept camelCase in request bodies. **The camelCase keys are deprecated and go away in a future major release.** Move your clients to the snake_case names.
 
 ## Development
 

@@ -20,8 +20,9 @@ from mt5api.config import (
     TERMINAL_DIR,
     TIMEFRAME_MAP,
     TIMEFRAME_SECONDS,
-    WICKWORKS_TIMEOUT_SECONDS,
-    WICKWORKS_URL,
+    TA_ENABLED,
+    TA_TIMEOUT_SECONDS,
+    TA_URL,
 )
 from mt5api.jsonkeys import with_legacy_keys
 from mt5api.logger import log
@@ -445,8 +446,17 @@ def get_rates(symbol):
     return jsonify(_rates_to_dicts(rates, clock))
 
 
-def _bars_to_wickworks(bars):
-    """Wickworks uses tick volume for its canonical OHLCV volume."""
+#: Error prefixes for a TA sidecar that cannot be used. They name the role, not
+#: the engine, because either engine may be answering.
+TA_UNREACHABLE = "TA sidecar unreachable"
+TA_NON_JSON = "TA sidecar returned non-JSON"
+TA_REJECTED = "TA sidecar rejected request"
+TA_DISABLED_ERROR = "technical analysis is off: set ta.engine in config.yaml to turn it on"
+TA_DISABLED_CODE = "TA_DISABLED"
+
+
+def _bars_to_ta(bars):
+    """The TA engines use tick volume for their canonical OHLCV volume."""
     return [{
         "time": bar["time"],
         "open": bar["open"], "high": bar["high"],
@@ -455,27 +465,27 @@ def _bars_to_wickworks(bars):
     } for bar in bars]
 
 
-def _call_wickworks(payload):
-    """POST to wickworks and return (parsed_body, status_code, err_str).
+def _call_ta(payload):
+    """POST to the TA sidecar and return (parsed_body, status_code, err_str).
 
-    Network/decode errors -> (None, 502, msg). HTTP errors from wickworks
+    Network/decode errors -> (None, 502, msg). HTTP errors from the sidecar
     pass through the original status + parsed body so the caller can mirror
     them to the API consumer.
     """
     data = json.dumps(payload).encode("utf-8")
     req = urllib_request.Request(
-        WICKWORKS_URL,
+        TA_URL,
         data=data,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urllib_request.urlopen(req, timeout=WICKWORKS_TIMEOUT_SECONDS) as resp:
+        with urllib_request.urlopen(req, timeout=TA_TIMEOUT_SECONDS) as resp:
             body = resp.read()
             try:
                 return json.loads(body.decode("utf-8")), resp.status, None
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                return None, 502, f"wickworks returned non-JSON: {exc}"
+                return None, 502, f"{TA_NON_JSON}: {exc}"
     except urllib_error.HTTPError as exc:
         raw = exc.read() if hasattr(exc, "read") else b""
         try:
@@ -484,14 +494,16 @@ def _call_wickworks(payload):
             parsed = {"error": raw.decode("utf-8", errors="replace")[:500]}
         return parsed, exc.code, None
     except (urllib_error.URLError, OSError, TimeoutError) as exc:
-        return None, 502, f"wickworks unreachable: {exc}"
+        return None, 502, f"{TA_UNREACHABLE}: {exc}"
 
 
 @with_mt5
 def get_rates_ta(symbol):
-    """Same query params as GET /symbols/<symbol>/rates; body is a wickworks
-    indicators spec. Returns the bars and the TA analysis as siblings.
+    """Same query params as GET /symbols/<symbol>/rates; body is an indicators
+    spec for the TA sidecar. Returns the bars and the TA analysis as siblings.
     """
+    if not TA_ENABLED:
+        return jsonify({"error": TA_DISABLED_ERROR, "code": TA_DISABLED_CODE}), 503
     if not ensure_initialized():
         return jsonify({"error": "MT5 not initialized"}), 503
 
@@ -514,22 +526,27 @@ def get_rates_ta(symbol):
             "ta": None,
         })
 
-    wickworks_payload = {
+    ta_payload = {
         "symbol": symbol,
         "timeframe": tf_str,
-        "bars": _bars_to_wickworks(bars_out),
+        "bars": _bars_to_ta(bars_out),
         "indicators": indicators,
     }
-    ta_body, status, conn_err = _call_wickworks(wickworks_payload)
+    ta_body, status, conn_err = _call_ta(ta_payload)
     if conn_err is not None:
-        log.warning("wickworks call failed: %s", conn_err)
+        log.warning("TA sidecar call failed: %s", conn_err)
         return jsonify({"error": conn_err}), 502
     if status >= 400:
-        return jsonify(with_legacy_keys({
-            "error": "wickworks rejected request",
+        # ta_status / ta_body are the current keys. The wickworks_* keys and
+        # their camelCase twins are deprecated; see docs/deprecations.md.
+        rejection = with_legacy_keys({
+            "error": TA_REJECTED,
             "wickworksStatus": status,
             "wickworksBody": ta_body,
-        })), 502
+        })
+        rejection["ta_status"] = status
+        rejection["ta_body"] = ta_body
+        return jsonify(rejection), 502
 
     return jsonify({
         "symbol": symbol,

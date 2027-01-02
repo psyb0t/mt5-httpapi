@@ -35,22 +35,6 @@ exec > >(tee "${LOG_FILE}") 2>&1
 
 mkdir -p "${DIR}/data/storage" "${DIR}/data/shared/scripts" "${DIR}/data/shared/config" "${DIR}/data/shared/terminals" "${DIR}/data/oem" "${DIR}/assets/experts" "${DIR}/assets/sets"
 
-# Bootstrap docker-compose.yml from the Jinja2 template only when the user has
-# created vms.yaml. Without an explicit topology, seed the single-VM example.
-# User owns the generated docker-compose.yml after that.
-if [ ! -f "${DIR}/docker-compose.yml" ]; then
-    if [ -f "${DIR}/vms.yaml" ] && [ -f "${DIR}/docker-compose.yml.j2" ]; then
-        echo "docker-compose.yml not found — generating from Jinja2 template (vms.yaml)"
-        python3 "${DIR}/scripts/config_helper.py" generate_compose
-    elif [ -f "${DIR}/docker-compose.yml.example" ]; then
-        echo "docker-compose.yml not found — seeding from docker-compose.yml.example"
-        cp "${DIR}/docker-compose.yml.example" "${DIR}/docker-compose.yml"
-    else
-        echo "ERROR: neither vms.yaml + docker-compose.yml.j2 nor docker-compose.yml.example found."
-        exit 1
-    fi
-fi
-
 # Check for KVM
 if [ ! -e /dev/kvm ] && [ -z "$SKIP_KVM_CHECK" ]; then
     echo "ERROR: /dev/kvm not found. Enable virtualization in BIOS."
@@ -106,6 +90,21 @@ if [ ! -f "${DIR}/config/config.yaml" ]; then
     echo "ERROR: config/config.yaml not found."
     echo "  Copy config/config.yaml.example to config/config.yaml and edit."
     exit 1
+fi
+
+# docker-compose.yml is generated from config.yaml on every run. A file without
+# the generated header is a hand-managed one from before v5.1.0: it is used
+# as it is, with a warning, until `make compose-migrate` replaces it.
+if python3 "${DIR}/scripts/config_helper.py" compose_is_generated; then
+    python3 "${DIR}/scripts/config_helper.py" generate_compose
+else
+    echo "WARNING: docker-compose.yml is hand-managed, which is deprecated. It is used as it is,"
+    echo "  so ta:, vms: and other config.yaml changes do not reach it. Run 'make compose-migrate'"
+    echo "  to back it up and generate it from config.yaml (see docs/deprecations.md)."
+fi
+COMPOSE_FILES=(-f "${DIR}/docker-compose.yml")
+if [ -f "${DIR}/docker-compose.override.yml" ]; then
+    COMPOSE_FILES+=(-f "${DIR}/docker-compose.override.yml")
 fi
 
 # Copy config
@@ -295,7 +294,7 @@ echo "nginx config generated from config.yaml"
 mkdir -p "${DIR}/.data/tailscale/state"
 
 # Stop existing container if running
-if docker compose -f "${DIR}/docker-compose.yml" ps -q 2>/dev/null | grep -q .; then
+if docker compose "${COMPOSE_FILES[@]}" ps -q 2>/dev/null | grep -q .; then
     echo "Container is already running."
     read -p "Stop and restart? [y/N] " -n 1 -r
     echo
@@ -303,13 +302,16 @@ if docker compose -f "${DIR}/docker-compose.yml" ps -q 2>/dev/null | grep -q .; 
         echo "Aborted."
         exit 0
     fi
-    docker compose -f "${DIR}/docker-compose.yml" down
+    docker compose "${COMPOSE_FILES[@]}" down
 fi
 
 echo "Starting MT5 Windows VM..."
 # --build: services built from this checkout (the MCP unifier) otherwise keep
 # whatever image was built first, so a `git pull` never reaches them.
-docker compose -f "${DIR}/docker-compose.yml" up -d --build
+# --remove-orphans: a sidecar that left the generated file (ta.engine: off, a
+# VM with ta: false, or the old `wickworks` service replaced by `<vm>-ta`)
+# would otherwise keep running in the VM's network namespace.
+docker compose "${COMPOSE_FILES[@]}" up -d --build --remove-orphans
 
 API_HOST_PORT="${API_HOST_PORT:-8888}"
 echo ""
@@ -322,7 +324,7 @@ if [ -n "${TS_AUTHKEY}" ]; then
     echo "  Tailnet: http://mt5-httpapi/<broker>/<account>/"
 fi
 echo ""
-echo "Logs: docker compose -f ${DIR}/docker-compose.yml logs -f"
+echo "Logs: docker compose ${COMPOSE_FILES[*]} logs -f"
 
 # Set up DNAT inside each VM's container so traffic arriving on per-terminal
 # ports gets forwarded to the VM. Source is now nginx (or any container on
@@ -339,7 +341,7 @@ for VM_NAME in ${VM_NAMES}; do
     echo "Waiting for VM '${VM_NAME}' (${VM_SERVICE}) to get an IP..."
     VM_IP=""
     for _ in $(seq 1 60); do
-        VM_IP=$(docker compose -f "${DIR}/docker-compose.yml" exec -T "${VM_SERVICE}" bash -c 'cat /var/lib/misc/dnsmasq.leases 2>/dev/null | awk "{print \$3}"' 2>/dev/null || true)
+        VM_IP=$(docker compose "${COMPOSE_FILES[@]}" exec -T "${VM_SERVICE}" bash -c 'cat /var/lib/misc/dnsmasq.leases 2>/dev/null | awk "{print \$3}"' 2>/dev/null || true)
         if [ -n "${VM_IP}" ]; then
             break
         fi
@@ -351,7 +353,7 @@ for VM_NAME in ${VM_NAMES}; do
     fi
     echo "  VM IP: ${VM_IP}"
     for PORT in ${VM_PORTS}; do
-        docker compose -f "${DIR}/docker-compose.yml" exec -T "${VM_SERVICE}" bash -c "
+        docker compose "${COMPOSE_FILES[@]}" exec -T "${VM_SERVICE}" bash -c "
             iptables -t nat -C PREROUTING -p tcp --dport ${PORT} -j DNAT --to-destination ${VM_IP}:${PORT} 2>/dev/null || \
             iptables -t nat -A PREROUTING -p tcp --dport ${PORT} -j DNAT --to-destination ${VM_IP}:${PORT}
             iptables -t nat -C POSTROUTING -p tcp -d ${VM_IP} --dport ${PORT} -j MASQUERADE 2>/dev/null || \
@@ -368,12 +370,12 @@ done
 # actual FQDN as a key, and the CLI is the only thing that knows it
 # both on stock Tailscale and Headscale. The result persists in
 # /var/lib/tailscale state, so it stays wired across restarts.
-if [ -n "${TS_AUTHKEY}" ] && docker compose -f "${DIR}/docker-compose.yml" ps --services --filter status=running 2>/dev/null | grep -qx tailscale; then
+if [ -n "${TS_AUTHKEY}" ] && docker compose "${COMPOSE_FILES[@]}" ps --services --filter status=running 2>/dev/null | grep -qx tailscale; then
     echo ""
     echo "Waiting for Tailscale to authenticate..."
     TS_READY=0
     for _ in $(seq 1 30); do
-        if docker compose -f "${DIR}/docker-compose.yml" exec -T tailscale tailscale status >/dev/null 2>&1; then
+        if docker compose "${COMPOSE_FILES[@]}" exec -T tailscale tailscale status >/dev/null 2>&1; then
             TS_READY=1
             break
         fi
@@ -382,7 +384,7 @@ if [ -n "${TS_AUTHKEY}" ] && docker compose -f "${DIR}/docker-compose.yml" ps --
     if [ "${TS_READY}" = "1" ]; then
         # Idempotent: reset to clear any stale config from a previous
         # serve.json era, then install the single Web handler.
-        docker compose -f "${DIR}/docker-compose.yml" exec -T tailscale sh -c '
+        docker compose "${COMPOSE_FILES[@]}" exec -T tailscale sh -c '
             tailscale serve reset >/dev/null 2>&1 || true
             tailscale serve --bg --http=80 http://nginx:80
         ' >/dev/null && echo "Tailscale Serve wired: tailnet :80 → nginx:80" ||

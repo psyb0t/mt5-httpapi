@@ -6,6 +6,37 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v5.1.0]: 2027-01-02
+
+### Added
+
+- **One file configures the whole stack.** `config/config.yaml` now holds the technical analysis sidecar settings (`ta:`) and the VM list (`vms:`) too, and `make up` writes `docker-compose.yml` from it on every run. The generated file starts with a `# GENERATED` line. Nothing changes for an existing install until you move to the new settings; every old way keeps working and says so in a warning. See [docs/deprecations.md](docs/deprecations.md).
+- **blood-wicks is the new technical analysis engine.** Set `ta.engine: blood-wicks` in `config.yaml` and run `make up`. blood-wicks is a port of wickworks v0.9.0 to a compiled language. It takes the same requests and returns the same answers on the same port, so callers of `POST /symbols/<symbol>/rates/ta` change nothing. Its test suite compares its output with wickworks on every indicator, and in a side-by-side benchmark it answered 13 to 14 times as many requests per second. Its healthcheck reports a stranded sidecar after a VM recreate the same way, so the vm-watchdog recovers it. The image is `psyb0t/blood-wicks:v0.2.0`, pinned by digest. See [docs/market-data.md](docs/market-data.md#rates-with-technical-analysis).
+- **`ta.engine: off` runs no sidecar.** `POST /symbols/<symbol>/rates/ta` then answers 503 with code `TA_DISABLED` and an error saying how to turn it on, instead of a 502 from an unreachable sidecar.
+- **`ta:` in `config.yaml`, with `TA_URL` and `TA_TIMEOUT`.** `ta.url` and `ta.timeout` replace `wickworks.url` and `wickworks.timeout`, with the same defaults. `TA_URL` and `TA_TIMEOUT` in the API's environment win over the file. An unknown `ta.engine` makes `make up` stop with an error and leave `docker-compose.yml` untouched; the API logs a warning and keeps calling the sidecar.
+- **`vms:` in `config.yaml`.** The VM list moves from `vms.yaml` into `config.yaml`, and every field but `name` now has a default: service `mt5` for a VM named `default` and `mt5-<name>` for the others, 4G RAM, 2 cores, a 32G disk in `data/storage` or `data/storage-<name>`, 512M memory and 5G mem+swap limits. Each VM gets a TA sidecar named `<service>-ta`; `ta: false` on a VM leaves it out. VMs from `config.yaml` mount `data/shared` directly, so the `/data/mt5-shared` link is not needed for them. See [docs/multi-vm-setup.md](docs/multi-vm-setup.md).
+- **`docker-compose.override.yml` for your own additions.** `make up` and the vm-watchdog's VM recreate layer it on top of the generated file and never touch it. Tailscale, Cloudflare Tunnel and port binds go there now. Copy `docker-compose.override.yml.example` to start: it has commented blocks for Tailscale, Cloudflare Tunnel, binding noVNC to this machine only, and the log rotation settings. These blocks are no longer in `docker-compose.yml`. See [docs/operations.md](docs/operations.md#tailscale-optional).
+- **`make compose-migrate`** renames a hand-managed `docker-compose.yml` to `docker-compose.yml.bak-<UTC time>` and writes a generated one.
+- **`ta_status` and `ta_body`** in the 502 that `POST /symbols/<symbol>/rates/ta` answers when the sidecar refuses a request. They carry the same values as `wickworks_status` and `wickworks_body`.
+
+### Changed
+
+- **A new install starts without copying `docker-compose.yml.example`.** With no `docker-compose.yml`, `make up` generates one from `config.yaml`; `config/config.yaml.example` sets `ta.engine: blood-wicks`. An existing install without `ta.engine` keeps running wickworks.
+- **`make up` removes containers that are no longer in the compose file** (`docker compose up --remove-orphans`), so switching engines or moving to the new sidecar names does not leave the old sidecar running.
+- The TA route's error messages say "TA sidecar" instead of "wickworks": `TA sidecar unreachable`, `TA sidecar returned non-JSON`, `TA sidecar rejected request`.
+
+### Deprecated
+
+Each item below still works and prints or logs a warning that names its replacement. It goes away only in a future major release. [docs/deprecations.md](docs/deprecations.md) has the migration steps.
+
+- The wickworks engine: `ta.engine: wickworks`, or a `config.yaml` without `ta.engine`. Use `ta.engine: blood-wicks`.
+- The `wickworks:` block in `config.yaml`. Use `ta:` with the same `url` and `timeout` fields.
+- `WICKWORKS_URL` and `WICKWORKS_TIMEOUT`. Use `TA_URL` and `TA_TIMEOUT`.
+- `vms.yaml`, and `wickworks_service` on its VMs. Move the `vms:` list into `config.yaml`. When both exist, `vms.yaml` is ignored.
+- A hand-managed `docker-compose.yml`, and `docker-compose.yml.example`, which `make up` no longer copies. Run `make compose-migrate` and put your additions in `docker-compose.override.yml`.
+- `wickworks_status` and `wickworks_body`, and their camelCase twins `wickworksStatus` and `wickworksBody`, in the TA route's 502. Use `ta_status` and `ta_body`.
+- The camelCase twins of the backtest and TA keys were announced for removal in v5.0.0 and were not removed. They stay, deprecated, until a future major release.
+
 ## [v5.0.0]: 2026-12-28
 
 ### Changed

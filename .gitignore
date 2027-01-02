@@ -43,6 +43,8 @@ config/requirements.txt
 .env.*
 !.env.example
 docker-compose.yml
+docker-compose.yml.bak-*
+docker-compose.override.yml
 vms.yaml
 run.log
 logs/

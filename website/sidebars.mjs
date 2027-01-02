@@ -11,7 +11,7 @@ export default {
   docs: [
     "index",
     "installation-and-configuration",
-    parent("operations", "Operations", ["multi-vm-setup"]),
+    parent("operations", "Operations", ["multi-vm-setup", "deprecations"]),
     parent("rest-api", "REST API", ["market-data", "trading-and-history", "files", "compiling"]),
     parent("backtesting", "Backtesting", ["backtest-optimization"]),
     parent("chart-deployments", "Chart Deployments", ["chart-control-protocol"]),

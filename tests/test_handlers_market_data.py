@@ -242,12 +242,12 @@ def test_a_rates_range_before_the_first_bar_is_an_empty_list(api_client, market)
     assert resp.get_json() == []
 
 
-def test_rates_ta_on_a_range_before_the_first_bar_sends_nothing_to_wickworks(
+def test_rates_ta_on_a_range_before_the_first_bar_sends_nothing_to_the_sidecar(
     api_client, market, monkeypatch
 ):
     market.set("copy_rates_range", [_bar_at(LATER)])
     sent = []
-    monkeypatch.setattr(symbols_handler, "_call_wickworks", lambda p: sent.append(p))
+    monkeypatch.setattr(symbols_handler, "_call_ta", lambda p: sent.append(p))
 
     resp = api_client.post(
         f"/symbols/{SYMBOL}/rates/ta?timeframe=M15&from={WINDOW_FROM}&to={WINDOW_TO}",

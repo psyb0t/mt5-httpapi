@@ -1,0 +1,72 @@
+## Your additions to the generated docker-compose.yml.
+##
+## `make up` rewrites docker-compose.yml from config/config.yaml on every run,
+## so hand edits there are lost. Put them here instead:
+##
+##   cp docker-compose.override.yml.example docker-compose.override.yml
+##
+## then remove the "# " in front of `services:` and in front of every line of
+## each block you want. Lines starting with "##" are notes; leave them. `make up`
+## and the vm-watchdog's VM recreate layer this file on top of
+## docker-compose.yml. Compose merges it key by key: a mapping (environment)
+## merges, a list (ports, volumes) is appended to unless tagged `!override`,
+## which replaces it. docs/operations.md explains each block.
+
+# services:
+
+## ── Tailscale: reach the API over your tailnet at http://mt5-httpapi/ ──
+## Set tailscale.auth_key in config/config.yaml (and tailscale.login_server
+## for Headscale). run.sh writes TS_AUTHKEY and TS_EXTRA_ARGS to .env and
+## wires `tailscale serve` to nginx inside this container on every `make up`.
+## It runs in its own network namespace so it gets its own tailnet identity.
+#   tailscale:
+#     image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+#     restart: unless-stopped
+#     environment:
+#       - TS_AUTHKEY=${TS_AUTHKEY:-}
+#       - TS_HOSTNAME=${TS_HOSTNAME:-mt5-httpapi}
+#       - TS_STATE_DIR=/var/lib/tailscale
+#       - TS_USERSPACE=false
+#       - TS_EXTRA_ARGS=${TS_EXTRA_ARGS:---accept-dns=false}
+#     volumes:
+#       - ./.data/tailscale/state:/var/lib/tailscale
+#       - /dev/net/tun:/dev/net/tun
+#     cap_add:
+#       - NET_ADMIN
+#       - NET_RAW
+#     depends_on:
+#       - nginx
+
+## ── Cloudflare Tunnel: expose the API publicly ──
+## Put config.yml (ingress to http://nginx:80) and creds.json in
+## ./.data/cloudflared/.
+#   cloudflared:
+#     image: cloudflare/cloudflared:2026.3.0
+#     restart: unless-stopped
+#     command: tunnel --config /etc/cloudflared/config.yml run
+#     volumes:
+#       - ./.data/cloudflared/config.yml:/etc/cloudflared/config.yml:ro
+#       - ./.data/cloudflared/creds.json:/etc/cloudflared/creds.json:ro
+#     depends_on:
+#       - nginx
+
+## ── noVNC on this machine only ──
+## The generated file publishes noVNC (the VM desktop, no password) on every
+## host interface. This binds it to loopback instead. `mt5` is the default
+## VM's service; with a vms: list, repeat the block per VM service and use its
+## novnc_port.
+#   mt5:
+#     ports: !override
+#       - "127.0.0.1:${NOVNC_PORT:-8006}:8006"
+
+## ── Log rotation settings ──
+## Defaults shown. RETAIN_DAYS: days of rotated logs and dated journals kept.
+## MAX_LOG_BYTES: a quiet journal larger than this is truncated.
+## IDLE_MINUTES: how long a journal must be quiet first. INTERVAL: seconds
+## between checks.
+#   log-rotator:
+#     environment:
+#       RETAIN_DAYS: "7"
+#       MAX_LOG_BYTES: "2147483648"
+#       IDLE_MINUTES: "30"
+#       INTERVAL: "3600"
