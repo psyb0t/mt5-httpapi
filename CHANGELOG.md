@@ -6,6 +6,19 @@ The project follows [Semantic Versioning](https://semver.org/): patch = bug fixe
 
 ---
 
+## [v5.2.0]: 2027-01-02
+
+### Added
+
+- **`start.log` shows how long Windows took to reach `start.bat`.** The lock line now reads `lock: ACQUIRED boot=<boot time> uptime=<n>s`, so a slow boot is visible without opening the guest event log. See [docs/operations.md](docs/operations.md#logs).
+- **`WATCHDOG_BUSY_IO_BYTES`, `WATCHDOG_BUSY_WINDOW_SECONDS` and `WATCHDOG_BUSY_MAX_SECONDS`** tune the vm-watchdog's new busy check (defaults 256 MiB, 300 seconds and 2 hours). `WATCHDOG_BUSY_IO_BYTES=0` turns it off. See [docs/operations.md](docs/operations.md#vm-crash-watchdog).
+
+### Fixed
+
+- **The vm-watchdog no longer recreates a VM that is still booting on a slow host disk.** When another workload saturated the host disk, each VM boot took more than 20 minutes to bring the API up. The watchdog counted the boot as a crash once the failing streak ran out, recreated the VM, and the next boot started over on the same slow disk, until the attempt cap stopped it. Now a recovery that is due waits while the VM container is still reading or writing at least 256 MiB per 5 minutes, for up to 2 hours after it turned unhealthy. A crashed or hung guest does almost no disk I/O, so it is recovered as before. See [docs/operations.md](docs/operations.md#vm-crash-watchdog).
+- **Compose generation refuses a deprecated `vms.yaml` VM that lacks `ram`, `cpu_cores`, `disk_size`, `storage` or `service`.** A `vms.yaml` that named its VM and nothing else rendered a VM service with empty `RAM_SIZE`, `CPU_CORES` and `DISK_SIZE` and no system disk mount, so `make compose-migrate` on such an install would replace a working hand-managed compose file with one that boots a VM without its disk. `make up` and `make compose-migrate` now stop with an error that names the missing fields and leave `docker-compose.yml` as it is. nginx routing and the terminal list still work from the names alone. See [docs/multi-vm-setup.md](docs/multi-vm-setup.md).
+- **`windows-events.log` no longer loses the events of a slow boot.** The event log tailer started 5 minutes back at every start, so when a boot took longer than that to reach `start.bat`, its warnings and errors, and those of any boot that never reached `start.bat`, were never written. The tailer now keeps the time of the last event it wrote in `event-log-tailer.cursor` and resumes from there, up to 24 hours back. See [docs/operations.md](docs/operations.md#logs).
+
 ## [v5.1.0]: 2027-01-02
 
 ### Added

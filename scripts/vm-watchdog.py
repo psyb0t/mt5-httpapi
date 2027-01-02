@@ -32,6 +32,10 @@ Restart policy is stateful, not a fixed cooldown:
 - Attempts reset only after the VM has stayed healthy for
   ``WATCHDOG_RESET_SECONDS``, so a VM that recovered then crashed again later
   gets a fresh budget instead of inheriting old failures.
+- A recreate that is due waits while the VM container is still doing heavy
+  disk I/O (``WATCHDOG_BUSY_IO_BYTES`` over ``WATCHDOG_BUSY_WINDOW_SECONDS``),
+  up to ``WATCHDOG_BUSY_MAX_SECONDS`` after it turned unhealthy. A boot slowed
+  by a busy host disk keeps reading; a crashed guest goes quiet.
 
 Scope is strict: for the VM sweep, only containers in this Compose project
 running the ``dockurr/windows`` image are considered, so nginx, the log rotator
@@ -260,6 +264,22 @@ RESET_SECONDS = _env_int("WATCHDOG_RESET_SECONDS", "1800", minimum=1)
 # recovered).
 FIRST_BOOT_GRACE_SECONDS = _env_int("WATCHDOG_FIRST_BOOT_GRACE_SECONDS", "10800", minimum=1)
 
+# An unhealthy VM that keeps reading and writing its disk is still booting, not
+# dead. On 2027-01-02 a saturated host disk stretched every boot past the
+# failing streak, so the watchdog recreated three boots that were making
+# progress, each restart starting the slow boot over, and the terminals stayed
+# down for two hours. So the recreate waits while the container moved at least
+# BUSY_IO_BYTES through its block devices over the last BUSY_WINDOW_SECONDS. A
+# crashed or hung guest does almost no disk I/O. BUSY_MAX_SECONDS caps the wait,
+# counted from the first unhealthy poll, so a guest stuck in a busy loop is
+# still recovered. BUSY_IO_BYTES=0 turns the check off.
+BUSY_IO_BYTES = _env_int("WATCHDOG_BUSY_IO_BYTES", "268435456", minimum=0)
+BUSY_WINDOW_SECONDS = _env_int("WATCHDOG_BUSY_WINDOW_SECONDS", "300", minimum=1)
+BUSY_MAX_SECONDS = _env_int("WATCHDOG_BUSY_MAX_SECONDS", "7200", minimum=1)
+# Docker reports these block I/O operations; cgroup v1 also lists Sync, Async
+# and Total, which would count the same bytes twice.
+_BLOCK_IO_OPS = frozenset({"read", "write"})
+
 # Compose project to scope to. Empty = auto-discover from this container's own
 # labels (the watchdog runs as a service in the same project).
 COMPOSE_PROJECT = os.environ.get("WATCHDOG_COMPOSE_PROJECT", "")
@@ -330,6 +350,23 @@ class DockerClient:
     def inspect(self, container_id: str) -> dict:
         data = self._request("GET", f"/containers/{container_id}/json")
         return json.loads(data)
+
+    def block_io_bytes(self, container_id: str) -> int:
+        """Bytes the container has read and written on its block devices."""
+        data = self._request(
+            "GET", f"/containers/{container_id}/stats?stream=false&one-shot=true"
+        )
+        return block_io_total(json.loads(data))
+
+
+def block_io_total(stats: dict) -> int:
+    """Read plus write bytes from a Docker stats record, 0 when it has none."""
+    entries = (stats.get("blkio_stats") or {}).get("io_service_bytes_recursive") or []
+    return sum(
+        int(entry.get("value") or 0)
+        for entry in entries
+        if str(entry.get("op", "")).lower() in _BLOCK_IO_OPS
+    )
 
 
 
@@ -427,12 +464,54 @@ def save_state(key: str, state: dict, state_dir: str | None = None) -> None:
     tmp.replace(path)
 
 
-def decide(state: dict, health_status: str, failing_streak: int, now: int) -> tuple[str, str]:
+def record_io(state: dict, io_bytes: int, now: int) -> int | None:
+    """Add one block I/O sample and return the bytes moved across the window.
+
+    Samples older than BUSY_WINDOW_SECONDS are dropped. A counter lower than
+    the last sample means the container was replaced, so the window restarts.
+    Returns None until there are two samples to compare.
+    """
+    samples = [
+        sample for sample in state.get("io_samples", [])
+        if now - sample[0] <= BUSY_WINDOW_SECONDS
+    ]
+    if samples and io_bytes < samples[-1][1]:
+        samples = []
+    samples.append([now, io_bytes])
+    state["io_samples"] = samples
+    if len(samples) < 2:
+        return None
+    return samples[-1][1] - samples[0][1]
+
+
+def _is_busy(state: dict, io_moved: int | None, now: int) -> bool:
+    if not BUSY_IO_BYTES or io_moved is None or io_moved < BUSY_IO_BYTES:
+        return False
+    return now - state["unhealthy_since"] < BUSY_MAX_SECONDS
+
+
+def decide(
+    state: dict,
+    health_status: str,
+    failing_streak: int,
+    now: int,
+    io_moved: int | None = None,
+) -> tuple[str, str]:
     """One container's next action given its state and Docker health.
 
-    Mutates ``state`` (attempts / timestamps) and returns ``(action, reason)``
-    where action is one of ``wait``, ``restart`` or ``give_up``.
+    ``io_moved`` is the block I/O the container did over the busy window
+    (record_io), or None when it is unknown. Mutates ``state`` (attempts /
+    timestamps) and returns ``(action, reason)`` where action is one of
+    ``wait``, ``postpone`` (a recreate is due but the guest is still busy),
+    ``restart`` or ``give_up``.
     """
+    if health_status == "unhealthy":
+        if not state.get("unhealthy_since"):
+            state["unhealthy_since"] = now
+    else:
+        state["unhealthy_since"] = 0
+        state["postponed_since"] = 0
+        state.pop("io_samples", None)
     # healthy_since means CONTINUOUSLY healthy since. Any other observation -
     # starting, unhealthy, none - breaks that continuity and the clock starts
     # over on the next healthy poll. It used to survive a `starting` (and an
@@ -468,6 +547,17 @@ def decide(state: dict, health_status: str, failing_streak: int, now: int) -> tu
         if waited < FIRST_BOOT_GRACE_SECONDS:
             grace = FIRST_BOOT_GRACE_SECONDS
             return "wait", f"never healthy yet, first boot or install ({waited}s of {grace}s grace)"
+
+    if _is_busy(state, io_moved, now):
+        if not state.get("postponed_since"):
+            state["postponed_since"] = now
+        unhealthy_for = now - state["unhealthy_since"]
+        return "postpone", (
+            f"guest still busy ({io_moved // 1048576} MiB disk I/O in the last "
+            f"{BUSY_WINDOW_SECONDS}s), unhealthy for {unhealthy_for}s of "
+            f"{BUSY_MAX_SECONDS}s allowed"
+        )
+    state["postponed_since"] = 0
 
     attempts = state.get("attempts", 0)
     if attempts >= MAX_ATTEMPTS:
@@ -612,6 +702,29 @@ def _health_of(client: DockerClient, container_id: str) -> tuple[str, int]:
     return status, int(streak or 0)
 
 
+def _sample_io(
+    client: DockerClient,
+    cid: str,
+    name: str,
+    state: dict,
+    status: str,
+    now: int,
+) -> int | None:
+    """Bytes the VM moved over the busy window, sampled only while unhealthy.
+
+    A failed stats read counts as unknown, which never postpones a recreate:
+    the check only ever delays recovery, so losing it must not block it.
+    """
+    if not BUSY_IO_BYTES or status != "unhealthy":
+        return None
+    try:
+        io_bytes = client.block_io_bytes(cid)
+    except (RuntimeError, OSError, ValueError) as exc:
+        log(f"{name}: cannot read block I/O ({exc}); busy check skipped")
+        return None
+    return record_io(state, io_bytes, now)
+
+
 def sweep_once(
     client: DockerClient,
     project: str,
@@ -656,9 +769,12 @@ def sweep_once(
         # the moment dry-run is switched off. Evaluate against a copy instead,
         # and persist nothing.
         working = copy.deepcopy(state) if dry_run else state
-        action, reason = decide(working, status, streak, now)
+        io_moved = _sample_io(client, cid, name, working, status, now)
+        action, reason = decide(working, status, streak, now, io_moved)
         if not dry_run:
             save_state(state_key(project, service), working)
+        if action == "postpone" and working.get("postponed_since") == now:
+            log(f"{name}: recreate postponed - {reason}")
         if action == "restart":
             # Recreate by COMPOSE SERVICE, not container id: the helper has to
             # name the VM and its sidecars as compose services to recreate them

@@ -93,6 +93,11 @@ VM_FIELD_DEFAULTS = {
     "memswap_limit": "5G",
 }
 DEFAULT_VM_STORAGE = "./data/storage"
+#: Fields a VM in the deprecated vms.yaml must set for the compose file. They
+#: have no defaults there, unlike `vms:` in config.yaml; rendering without them
+#: wrote a VM service with empty RAM_SIZE, CPU_CORES and DISK_SIZE and no
+#: system disk mount. container_name falls back to service.
+VMS_YAML_COMPOSE_FIELDS = ("service", "ram", "cpu_cores", "disk_size", "storage")
 
 
 def _raw_ta_engine(cfg):
@@ -233,6 +238,26 @@ def load_topology(cfg):
     return {DEFAULT_VM: _config_vm({"name": DEFAULT_VM})}, TOPOLOGY_DEFAULT, warnings
 
 
+def _refuse_incomplete_vms_yaml(vms):
+    """Raise ValueError when a vms.yaml VM lacks a field the compose file needs.
+
+    Only compose generation checks this: nginx, the vm-group files and the
+    terminal filter in the VM need just the names, and an install whose
+    vms.yaml holds only those keeps working with a hand-managed compose file."""
+    problems = []
+    for vm in vms:
+        missing = [field for field in VMS_YAML_COMPOSE_FIELDS if vm.get(field) in (None, "")]
+        if not missing:
+            continue
+        problems.append(f"VM {vm.get('name')!r} in vms.yaml has no {', '.join(missing)}")
+    if not problems:
+        return
+    raise ValueError(
+        f"{'; '.join(problems)}. Move the VM list into vms: in config.yaml, where "
+        "these fields have defaults, or add them to vms.yaml (see docs/multi-vm-setup.md)"
+    )
+
+
 def _load_vms():
     """The VMs by name, from load_topology."""
     vms, _, _ = load_topology(_load_or_empty())
@@ -250,6 +275,8 @@ def generate_compose_text(template_source, cfg):
             f"{TA_KEY}.engine={raw_engine!r} in config.yaml is not one of "
             f"{', '.join(TA_ENGINES)}"
         )
+    if source == TOPOLOGY_VMS_YAML:
+        _refuse_incomplete_vms_yaml(vms.values())
     engine, engine_warnings = ta_engine_setting(cfg)
     warnings.extend(engine_warnings)
     shared_dir = SHARED_DIR_VMS_YAML if source == TOPOLOGY_VMS_YAML else SHARED_DIR_PROJECT

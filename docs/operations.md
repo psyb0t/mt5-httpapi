@@ -391,6 +391,7 @@ Behavior:
   never been healthy is recovered only after `WATCHDOG_FIRST_BOOT_GRACE_SECONDS`
   (default `10800`, 3 hours) from when the watchdog first saw it, so an
   install that is truly stuck still gets a recovery.
+- Waits while the VM is still busy with its disk. When a recovery is due, the watchdog asks Docker how many bytes the VM container read and wrote. If that adds up to `WATCHDOG_BUSY_IO_BYTES` or more (default `268435456`, 256 MiB) over the last `WATCHDOG_BUSY_WINDOW_SECONDS` (default `300`), it logs `recreate postponed` once and waits. On a host whose disk is saturated by something else, a boot can take more than 20 minutes and keeps reading the whole time; recreating it only starts the boot over on the same slow disk. A crashed or hung guest goes quiet, so it is recovered as before. The wait ends `WATCHDOG_BUSY_MAX_SECONDS` (default `7200`, 2 hours) after the VM turned unhealthy, so a guest that stays busy and never comes up is still recovered. `WATCHDOG_BUSY_IO_BYTES=0` turns the check off. If Docker cannot report the counters, the watchdog logs `cannot read block I/O` and recovers the VM as if the check were off.
 - Keeps a tiny state record per VM on a named volume, keyed by compose
   project + service (`/state/<project>.<service>.json`, stable across the
   recreate that recovery performs, unlike a container id): last restart,
@@ -482,7 +483,8 @@ Set `WATCHDOG_WATCH_SIDECARS=0` to restore the VM-only scope.
 
 Environment of the watchdog container: `WATCHDOG_INTERVAL_SECONDS`, `WATCHDOG_MIN_FAILING_STREAK` (set from `WATCHDOG_RETRIES`),
 `WATCHDOG_IMAGE_FILTER`, `WATCHDOG_WATCH_SIDECARS`, `WATCHDOG_BACKOFF_ATTEMPTS`,
-`WATCHDOG_MAX_ATTEMPTS`, `WATCHDOG_RESET_SECONDS`, `WATCHDOG_FIRST_BOOT_GRACE_SECONDS`, `WATCHDOG_COMPOSE_PROJECT`,
+`WATCHDOG_MAX_ATTEMPTS`, `WATCHDOG_RESET_SECONDS`, `WATCHDOG_FIRST_BOOT_GRACE_SECONDS`, `WATCHDOG_BUSY_IO_BYTES`,
+`WATCHDOG_BUSY_WINDOW_SECONDS`, `WATCHDOG_BUSY_MAX_SECONDS`, `WATCHDOG_COMPOSE_PROJECT`,
 `WATCHDOG_STATE_DIR`, `WATCHDOG_DOCKER_SOCKET`, `WATCHDOG_SELF_ID`,
 `WATCHDOG_PROJECT_DIR`, `WATCHDOG_RECREATE_SCRIPT`, `WATCHDOG_RECREATE_TIMEOUT`.
 
@@ -625,10 +627,10 @@ The VM clock runs on UTC, so daylight saving never moves it. What moves is the b
 Inside the VM's shared folder (`data/shared/logs/`):
 
 - `install.log` - MT5 installation progress (install.bat)
-- `start.log` - Boot sequence log (start.bat)
+- `start.log` - Boot sequence log (start.bat). Each boot logs `lock: ACQUIRED boot=<boot time> uptime=<n>s` near its start, where `uptime` is how long Windows had been running when `start.bat` took its lock. A normal boot shows about a minute; a much larger value means the guest was slow to log on, usually because the host disk or CPU was saturated.
 - `pip.log` - Python package installation
 - `api-<broker>-<account>-<instance>.log` - Per-terminal API logs (`default` when `instance` is unset)
-- `windows-events.log` - Tailed Windows System + Application event logs (Warning/Error/Critical level only). Catches OOM kills (`Microsoft-Windows-Resource-Exhaustion-Detector`), terminal64.exe crashes (`Application Error`), BSODs (`BugCheck`), service failures, etc.
+- `windows-events.log` - Tailed Windows System + Application event logs (Warning/Error/Critical level only). Catches OOM kills (`Microsoft-Windows-Resource-Exhaustion-Detector`), terminal64.exe crashes (`Application Error`), BSODs (`BugCheck`), service failures, etc. The tailer remembers the time of the last event it wrote in `event-log-tailer.cursor` beside the log and resumes from there after a reboot, up to 24 hours back, so events from a slow boot and from boots that never reached `start.bat` are still written.
 - `full.log` - Single narrative of all of the above with `[start]` / `[install]` / `[api:<broker>/<account>/<instance>]` / `[winevt]` / `[reboot]` / `[reboot-guard]` tags. `tail -f full.log` is the one-stop diagnostic view.
 
 ### Rotation

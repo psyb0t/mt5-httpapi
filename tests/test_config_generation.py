@@ -20,9 +20,36 @@ import yaml
 # Where a VM without its own log_dir writes, through its /data/mt5-shared mount.
 SHARED_LOG_DIR = "/data/mt5-shared/logs"
 
+# The fields a deprecated vms.yaml VM must set before a compose file can be
+# generated from it (they have no defaults there).
+FAST_VM_RESOURCES = {
+    "ram": "8G",
+    "cpu_cores": 4,
+    "disk_size": "64G",
+    "storage": "/data/mt5-vm-a/storage",
+}
+BULK_VM_RESOURCES = {
+    "ram": "16G",
+    "cpu_cores": 6,
+    "disk_size": "128G",
+    "storage": "/data/mt5-vm-b/storage",
+}
+
 TWO_VMS = [
-    {"name": "fast", "service": "mt5", "container_name": "mt5", "novnc_port": 8006},
-    {"name": "bulk", "service": "mt5-b", "container_name": "mt5-b", "novnc_port": 8007},
+    {
+        "name": "fast",
+        "service": "mt5",
+        "container_name": "mt5",
+        "novnc_port": 8006,
+        **FAST_VM_RESOURCES,
+    },
+    {
+        "name": "bulk",
+        "service": "mt5-b",
+        "container_name": "mt5-b",
+        "novnc_port": 8007,
+        **BULK_VM_RESOURCES,
+    },
 ]
 
 TWO_VMS_WITH_LOG_DIRS = [
@@ -32,6 +59,7 @@ TWO_VMS_WITH_LOG_DIRS = [
         "container_name": "mt5",
         "novnc_port": 8006,
         "log_dir": SHARED_LOG_DIR,
+        **FAST_VM_RESOURCES,
     },
     {
         "name": "bulk",
@@ -39,6 +67,7 @@ TWO_VMS_WITH_LOG_DIRS = [
         "container_name": "mt5-b",
         "novnc_port": 8007,
         "log_dir": "/data/mt5-vm-b/logs",
+        **BULK_VM_RESOURCES,
     },
 ]
 
@@ -49,6 +78,7 @@ TWO_VMS_WITH_WICKWORKS = [
         "container_name": "mt5",
         "novnc_port": 8006,
         "wickworks_service": "wickworks",
+        **FAST_VM_RESOURCES,
     },
     {
         "name": "bulk",
@@ -56,6 +86,7 @@ TWO_VMS_WITH_WICKWORKS = [
         "container_name": "mt5-b",
         "novnc_port": 8007,
         "wickworks_service": "wickworks-b",
+        **BULK_VM_RESOURCES,
     },
 ]
 
@@ -725,6 +756,59 @@ def test_the_deprecated_vms_yaml_still_works_and_warns(tmp_path, monkeypatch, ca
     assert services["wickworks"]["image"] == BLOOD_WICKS_IMAGE
     assert "/data/mt5-shared:/shared" in services["mt5"]["volumes"]
     assert "vms.yaml is deprecated" in capsys.readouterr().err
+
+
+NAMES_ONLY_VMS_YAML = [{"name": "default", "service": "mt5", "container_name": "mt5"}]
+
+
+def test_a_vms_yaml_with_only_names_is_refused_not_rendered_empty(
+    tmp_path, monkeypatch, capsys
+):
+    """A vms.yaml that named its VM and nothing else rendered a VM service with
+    empty RAM_SIZE, CPU_CORES and DISK_SIZE and no system disk mount, so
+    `make compose-migrate` would have replaced a working compose file with one
+    that boots a different VM. It must stop and leave the file alone."""
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        _generate_compose(
+            tmp_path, monkeypatch, vms_yaml=NAMES_ONLY_VMS_YAML, ta={"engine": "blood-wicks"}
+        )
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "'default'" in err
+    for field in ("ram", "cpu_cores", "disk_size", "storage"):
+        assert field in err
+    assert (tmp_path / "docker-compose.yml").read_text(encoding="utf-8") == "services: {}\n"
+
+
+@pytest.mark.parametrize("field", ["service", "ram", "cpu_cores", "disk_size", "storage"])
+@pytest.mark.parametrize("blank", [None, ""])
+def test_a_vms_yaml_vm_missing_any_compose_field_is_refused(
+    tmp_path, monkeypatch, capsys, field, blank
+):
+    vm = {**TWO_VMS[0], field: blank}
+
+    with pytest.raises(SystemExit):
+        _generate_compose(tmp_path, monkeypatch, vms_yaml=[vm], ta={"engine": "blood-wicks"})
+
+    assert field in capsys.readouterr().err
+
+
+def test_a_names_only_vms_yaml_still_routes_nginx(tmp_path, monkeypatch):
+    """Only compose generation needs the resource fields; nginx, the vm-group
+    files and the terminal filter in the VM work from the names, as they did
+    for installs that kept a hand-managed compose file."""
+    helper = _load_config_helper_module()
+    config_path = _write_config(
+        tmp_path, [{"broker": "acme", "account": "main", "port": 5001}]
+    )
+    vms_path = _write_vms(tmp_path, NAMES_ONLY_VMS_YAML)
+
+    conf = _generate_nginx_conf(helper, config_path, tmp_path, monkeypatch, vms_path)
+
+    assert "/acme/main/" in conf
 
 
 def test_a_vms_yaml_vm_without_wickworks_service_gets_no_sidecar(tmp_path, monkeypatch):

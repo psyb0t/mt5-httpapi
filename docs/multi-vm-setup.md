@@ -78,7 +78,7 @@ Fields:
 | `memswap_limit` | no | Docker mem+swap limit, default `5G` |
 | `extra_binds` | no | Additional `host:container` bind mounts (hot-tier terminal dirs) |
 
-A VM from the deprecated `vms.yaml` keeps its old rules: `service`, `container_name`, `ram`, `cpu_cores`, `disk_size` and `storage` are required, it runs a sidecar only when it names one in `wickworks_service`, a missing `mem_limit` means `116G` with a `120G` mem+swap limit, and it mounts `/data/mt5-shared` as its shared directory.
+A VM from the deprecated `vms.yaml` keeps its old rules: `service`, `ram`, `cpu_cores`, `disk_size` and `storage` are required to generate the compose file (`make up` and `make compose-migrate` stop with an error that names the missing fields and leave `docker-compose.yml` as it is), `container_name` defaults to `service`, it runs a sidecar only when it names one in `wickworks_service`, a missing `mem_limit` means `116G` with a `120G` mem+swap limit, and it mounts `/data/mt5-shared` as its shared directory.
 
 ### 2. Assign terminals to VMs
 

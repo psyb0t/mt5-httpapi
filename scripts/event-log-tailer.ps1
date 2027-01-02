@@ -30,10 +30,31 @@ if (Test-Path $lockFile) {
 }
 Set-Content -Path $lockFile -Value $PID -Force
 
-# Catch up on the last 5 minutes so we don't miss events that happened
-# between previous-boot crash and this startup. Subsequent passes use
-# wall-clock since the previous poll.
+# Resume from the last event written, kept in $cursorFile on the shared volume,
+# so the events of a boot that took a long time to reach start.bat (and of the
+# boots before it) are not lost. A first run, or a cursor that cannot be read,
+# starts 5 minutes back; a cursor older than $maxCatchUpHours is clamped so one
+# start never dumps days of history.
+$cursorFile = Join-Path $logDir 'event-log-tailer.cursor'
+$maxCatchUpHours = 24
 $since = (Get-Date).AddMinutes(-5)
+if (Test-Path $cursorFile) {
+    try {
+        $saved = [datetime]::Parse(
+            (Get-Content -Path $cursorFile -Raw).Trim(),
+            [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::RoundtripKind
+        ).ToLocalTime()
+        $floor = (Get-Date).AddHours(-$maxCatchUpHours)
+        $since = if ($saved -lt $floor) { $floor } else { $saved }
+    } catch {
+        Add-Content -Path $logFile -Value (
+            "[" + (Get-Date).ToString('s') + "] [tailer] unreadable cursor, starting 5 minutes back: " +
+            $_.Exception.Message
+        ) -ErrorAction SilentlyContinue
+    }
+}
+$lastWritten = $since
 
 # full.log is written concurrently by start.bat, install.bat, and
 # api_runner.bat via cmd's `>>`. Wrap our appends in try/silent-continue
@@ -60,25 +81,32 @@ Add-FullLogLine ("[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [winevt] tailer st
 while ($true) {
     $now = Get-Date
     try {
-        Get-WinEvent -FilterHashtable @{
-            LogName   = 'System', 'Application'
-            StartTime = $since
-            Level     = 1, 2, 3   # Critical, Error, Warning
-        } -ErrorAction SilentlyContinue |
-            Sort-Object TimeCreated |
-            ForEach-Object {
-                $ts = $_.TimeCreated.ToString('s')
-                $lvl = $_.LevelDisplayName
-                $log = $_.LogName
-                $prov = $_.ProviderName
-                $id = $_.Id
-                # Collapse multi-line messages onto one line for grep-ability.
-                $msg = ($_.Message -replace '\r?\n', ' ' -replace '\s+', ' ').Trim()
-                $detailed = "[$ts] [$log/$lvl] [$prov] $id $msg"
-                $condensed = "[$ts] [winevt] [$log/$lvl] [$prov] $id $msg"
-                Add-Content -Path $logFile -Value $detailed
-                Add-FullLogLine $condensed
-            }
+        $events = @(
+            Get-WinEvent -FilterHashtable @{
+                LogName   = 'System', 'Application'
+                StartTime = $since
+                Level     = 1, 2, 3   # Critical, Error, Warning
+            } -ErrorAction SilentlyContinue |
+                Where-Object { $_.TimeCreated -gt $lastWritten } |
+                Sort-Object TimeCreated
+        )
+        foreach ($evt in $events) {
+            $ts = $evt.TimeCreated.ToString('s')
+            $lvl = $evt.LevelDisplayName
+            $log = $evt.LogName
+            $prov = $evt.ProviderName
+            $id = $evt.Id
+            # Collapse multi-line messages onto one line for grep-ability.
+            $msg = ($evt.Message -replace '\r?\n', ' ' -replace '\s+', ' ').Trim()
+            $detailed = "[$ts] [$log/$lvl] [$prov] $id $msg"
+            $condensed = "[$ts] [winevt] [$log/$lvl] [$prov] $id $msg"
+            Add-Content -Path $logFile -Value $detailed
+            Add-FullLogLine $condensed
+            $lastWritten = $evt.TimeCreated
+        }
+        if ($events.Count -gt 0) {
+            Set-Content -Path $cursorFile -Value $lastWritten.ToUniversalTime().ToString('o') -Force
+        }
     } catch {
         $errMsg = "[" + (Get-Date).ToString('s') + "] [tailer] poll error: $_"
         Add-Content -Path $logFile -Value $errMsg

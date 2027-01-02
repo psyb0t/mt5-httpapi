@@ -74,13 +74,21 @@ class _FakeClient:
     it makes are captured by the `recorder` fixture below.
     """
 
-    def __init__(self, containers, health=None, project="mt5-httpapi"):
+    def __init__(self, containers, health=None, project="mt5-httpapi", io=None):
         self.containers = containers
         self.health = health or {}
         self.project = project
+        # Block I/O counter per container id; an exception instance is raised.
+        self.io = io or {}
 
     def list_containers(self):
         return self.containers
+
+    def block_io_bytes(self, cid):
+        value = self.io.get(cid, 0)
+        if isinstance(value, Exception):
+            raise value
+        return value
 
     def inspect(self, cid):
         if cid == "self-watchdog-id":
@@ -219,6 +227,178 @@ def test_the_first_boot_record_survives_a_watchdog_restart(wd, tmp_path):
     wd.save_state("vm", state, state_dir=str(tmp_path))
     again = wd.load_state("vm", state_dir=str(tmp_path))
     assert wd.decide(again, "unhealthy", 10, 2000)[0] == "restart"
+
+
+# ── Busy guest ───────────────────────────────────────────────────────────────
+
+_MIB = 1024 * 1024
+
+
+def _busy_policy(wd):
+    wd.MIN_FAILING_STREAK = 10
+    wd.BUSY_IO_BYTES = 256 * _MIB
+    wd.BUSY_WINDOW_SECONDS = 300
+    wd.BUSY_MAX_SECONDS = 7200
+
+
+def _busy_sweep(wd, client, now, logs=None):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(wd, "log", (logs.append if logs is not None else lambda *a, **k: None))
+        return wd.sweep_once(client, "mt5-httpapi", now=now)
+
+
+def test_a_boot_still_reading_its_disk_is_not_recreated(wd, tmp_path, recorder):
+    """A saturated host disk stretched every boot past the failing streak, and
+    the watchdog recreated three boots that were still making progress."""
+    wd.STATE_DIR = str(tmp_path)
+    _busy_policy(wd)
+    cid = "aaa"
+    client = _FakeClient(
+        [_container(cid, "mt5")],
+        health={cid: _health("unhealthy", 5)},
+        io={cid: 10 * _MIB},
+    )
+    assert _busy_sweep(wd, client, 1000) == 0
+    client.health[cid] = _health("unhealthy", 10)
+    client.io[cid] = 10 * _MIB + 512 * _MIB
+    assert _busy_sweep(wd, client, 1030) == 0
+    assert recorder.services == []
+
+
+def test_an_unhealthy_vm_with_a_quiet_disk_is_recreated(wd, tmp_path, recorder):
+    wd.STATE_DIR = str(tmp_path)
+    _busy_policy(wd)
+    cid = "aaa"
+    client = _FakeClient(
+        [_container(cid, "mt5")],
+        health={cid: _health("unhealthy", 5)},
+        io={cid: 10 * _MIB},
+    )
+    _busy_sweep(wd, client, 1000)
+    client.health[cid] = _health("unhealthy", 10)
+    client.io[cid] = 11 * _MIB
+    assert _busy_sweep(wd, client, 1030) == 1
+    assert recorder.services == [cid]
+
+
+@pytest.mark.parametrize(
+    "moved,action",
+    [(256 * _MIB, "postpone"), (256 * _MIB - 1, "restart"), (0, "restart")],
+)
+def test_the_busy_threshold_is_inclusive(wd, moved, action):
+    _busy_policy(wd)
+    state = wd.load_state("never-saved", state_dir="/nonexistent")
+    wd.decide(state, "healthy", 0, 500)
+    assert wd.decide(state, "unhealthy", 10, 1000, moved)[0] == action
+
+
+def test_a_busy_guest_is_recreated_once_the_allowance_runs_out(wd):
+    _busy_policy(wd)
+    state = wd.load_state("never-saved", state_dir="/nonexistent")
+    wd.decide(state, "healthy", 0, 500)
+    assert wd.decide(state, "unhealthy", 1, 1000)[0] == "wait"
+    busy = 1024 * _MIB
+    assert wd.decide(state, "unhealthy", 40, 1000 + 7199, busy)[0] == "postpone"
+    assert wd.decide(state, "unhealthy", 41, 1000 + 7200, busy)[0] == "restart"
+
+
+def test_a_healthy_spell_starts_a_fresh_busy_allowance(wd):
+    _busy_policy(wd)
+    state = wd.load_state("never-saved", state_dir="/nonexistent")
+    wd.decide(state, "healthy", 0, 500)
+    wd.decide(state, "unhealthy", 1, 1000)
+    wd.decide(state, "healthy", 0, 2000)
+    busy = 1024 * _MIB
+    assert wd.decide(state, "unhealthy", 40, 20000, busy)[0] == "postpone"
+
+
+def test_the_busy_check_can_be_turned_off(wd):
+    _busy_policy(wd)
+    wd.BUSY_IO_BYTES = 0
+    state = wd.load_state("never-saved", state_dir="/nonexistent")
+    wd.decide(state, "healthy", 0, 500)
+    assert wd.decide(state, "unhealthy", 10, 1000, 1024 * _MIB)[0] == "restart"
+
+
+def test_an_unreadable_io_counter_never_blocks_recovery(wd, tmp_path, recorder):
+    wd.STATE_DIR = str(tmp_path)
+    _busy_policy(wd)
+    cid = "aaa"
+    client = _FakeClient(
+        [_container(cid, "mt5")],
+        health={cid: _health("unhealthy", 10)},
+        io={cid: RuntimeError("docker GET stats: HTTP 500")},
+    )
+    logs = []
+    assert _busy_sweep(wd, client, 1000, logs) == 1
+    assert recorder.services == [cid]
+    assert any("cannot read block I/O" in line for line in logs)
+
+
+def test_a_postponed_recreate_is_logged_once_per_episode(wd, tmp_path, recorder):
+    wd.STATE_DIR = str(tmp_path)
+    _busy_policy(wd)
+    cid = "aaa"
+    client = _FakeClient(
+        [_container(cid, "mt5")],
+        health={cid: _health("unhealthy", 5)},
+        io={cid: 0},
+    )
+    logs = []
+    for step in range(5):
+        client.io[cid] = step * 512 * _MIB
+        _busy_sweep(wd, client, 1000 + step * 30, logs)
+        client.health[cid] = _health("unhealthy", 10 + step)
+    assert recorder.services == []
+    assert sum("recreate postponed" in line for line in logs) == 1
+
+
+def test_a_replaced_container_restarts_the_io_window(wd):
+    _busy_policy(wd)
+    state = {}
+    assert wd.record_io(state, 900 * _MIB, 1000) is None
+    assert wd.record_io(state, 1000 * _MIB, 1030) == 100 * _MIB
+    # The recreated container's counter starts near zero.
+    assert wd.record_io(state, 5 * _MIB, 1060) is None
+    assert wd.record_io(state, 6 * _MIB, 1090) == _MIB
+
+
+def test_io_older_than_the_window_is_not_counted(wd):
+    _busy_policy(wd)
+    state = {}
+    wd.record_io(state, 0, 1000)
+    wd.record_io(state, 600 * _MIB, 1100)
+    assert wd.record_io(state, 610 * _MIB, 1400) == 10 * _MIB
+
+
+@pytest.mark.parametrize(
+    "stats,total",
+    [
+        (
+            {"blkio_stats": {"io_service_bytes_recursive": [
+                {"major": 8, "minor": 16, "op": "read", "value": 300},
+                {"major": 8, "minor": 16, "op": "write", "value": 200},
+            ]}},
+            500,
+        ),
+        (
+            {"blkio_stats": {"io_service_bytes_recursive": [
+                {"op": "Read", "value": 300},
+                {"op": "Write", "value": 200},
+                {"op": "Sync", "value": 400},
+                {"op": "Async", "value": 100},
+                {"op": "Total", "value": 500},
+            ]}},
+            500,
+        ),
+        ({"blkio_stats": {"io_service_bytes_recursive": None}}, 0),
+        ({"blkio_stats": {}}, 0),
+        ({}, 0),
+    ],
+    ids=["cgroup-v2", "cgroup-v1", "null-list", "no-list", "no-blkio"],
+)
+def test_block_io_counts_reads_and_writes_once(wd, stats, total):
+    assert wd.block_io_total(stats) == total
 
 
 # ── Image / label scoping ────────────────────────────────────────────────────
@@ -568,6 +748,9 @@ def test_bad_interval_values_are_reported(monkeypatch, value):
         ("WATCHDOG_BACKOFF_ATTEMPTS", "300,0"),
         ("WATCHDOG_BACKOFF_ATTEMPTS", "300,-5"),
         ("WATCHDOG_BACKOFF_ATTEMPTS", "300,abc"),
+        ("WATCHDOG_BUSY_IO_BYTES", "-1"),
+        ("WATCHDOG_BUSY_WINDOW_SECONDS", "0"),
+        ("WATCHDOG_BUSY_MAX_SECONDS", "0"),
     ],
 )
 def test_zero_and_negative_are_rejected_where_they_make_no_sense(monkeypatch, name, value):

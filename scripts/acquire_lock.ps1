@@ -146,9 +146,15 @@ if ($null -ne $bootId) {
     Set-Content -LiteralPath $stampPath -Value $bootId -Encoding ASCII -NoNewline
 }
 
+# Seconds since Windows started, from the performance counter rather than WMI.
+# start.bat logs this line first, so a boot that took many minutes to reach
+# start.bat shows in start.log without digging through the guest event log.
+$uptime = [math]::Floor(
+    [System.Diagnostics.Stopwatch]::GetTimestamp() / [System.Diagnostics.Stopwatch]::Frequency
+)
 if ($null -ne $bootId) {
-    Write-Output "ACQUIRED boot=$bootId"
+    Write-Output "ACQUIRED boot=$bootId uptime=${uptime}s"
 } else {
-    Write-Output "ACQUIRED boot=unknown"
+    Write-Output "ACQUIRED boot=unknown uptime=${uptime}s"
 }
 exit $EXIT_ACQUIRED
